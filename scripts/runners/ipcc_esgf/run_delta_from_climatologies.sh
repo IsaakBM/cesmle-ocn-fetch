@@ -74,11 +74,12 @@ CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
 DELTA_SCRATCH_ROOT="${DELTA_SCRATCH_ROOT:-}"
 case "$CLIMATOLOGY_MODE" in
   whole) CLIM_STAGE=clim_windows; DELTA_STAGE=delta_windows ;;
-  monthly) CLIM_STAGE=clim_monthly; DELTA_STAGE=delta_monthly ;;
-  *) echo "ERROR: Delta CLIMATOLOGY_MODE must be whole or monthly" >&2; exit 1 ;;
+  monthly) CLIM_STAGE=clim_monthly; DELTA_STAGE=delta_monthly; period_field=month ;;
+  seasonal) CLIM_STAGE=clim_seasonal; DELTA_STAGE=delta_seasonal; period_field=season ;;
+  *) echo "ERROR: Delta CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
 esac
-if [[ "$CLIMATOLOGY_MODE" == monthly && -z "$DELTA_SCRATCH_ROOT" ]]; then
-  echo "ERROR: Monthly deltas require DELTA_SCRATCH_ROOT" >&2
+if [[ "$CLIMATOLOGY_MODE" != whole && -z "$DELTA_SCRATCH_ROOT" ]]; then
+  echo "ERROR: ${CLIMATOLOGY_MODE^} deltas require DELTA_SCRATCH_ROOT" >&2
   exit 1
 fi
 
@@ -197,42 +198,45 @@ if (( ${#FUTURE_GROUPS[@]} == 0 )); then
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
+if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
   # Check the complete requested batch before submitting any jobs. A missing
-  # historical month must not silently become a partial production submission.
+  # historical period must not silently become a partial production submission.
   DELTA_GROUPS="$(printf '%s\n' "${FUTURE_GROUPS[@]}")" \
   DELTA_ROOT="$ROOT" DELTA_MODELS="${MODELS[*]}" DELTA_VARS="${VARS[*]}" \
   DELTA_WINDOWS="${WINDOWS[*]:-${FUTURE_TAGS[*]}}" \
   DELTA_HISTORICAL="$HISTORICAL_SCENARIO" DELTA_BASELINE="$BASELINE_TAG" \
-  python3 - <<'PY_DELTA_PREFLIGHT'
+  python3 - "$CLIMATOLOGY_MODE" "$CLIM_STAGE" "$period_field" <<'PY_DELTA_PREFLIGHT'
 import os
+import sys
 from pathlib import Path
 
+mode, stage, field = sys.argv[1:]
+tokens = [f'{month:02d}' for month in range(1, 13)] if mode == 'monthly' else ('DJF', 'MAM', 'JJA', 'SON')
 root = Path(os.environ['DELTA_ROOT'])
 groups = [row.split('\t') for row in os.environ['DELTA_GROUPS'].splitlines()]
 models = os.environ['DELTA_MODELS'].split()
 variables = os.environ['DELTA_VARS'].split()
 windows = os.environ['DELTA_WINDOWS'].split()
 if not set(windows) <= {'2030-2040', '2050-2060', '2090-2100'}:
-    raise SystemExit('ERROR: Unsupported monthly delta WINDOWS')
+    raise SystemExit(f'ERROR: Unsupported {mode} delta WINDOWS')
 for model in models:
     for variable in variables:
         if not any(row[0] == model and row[3] == variable for row in groups):
-            raise SystemExit(f'ERROR: Missing future monthly group: {model} {variable}')
+            raise SystemExit(f'ERROR: Missing future {mode} group: {model} {variable}')
 for model, member, scenario, variable in groups:
     for experiment, tags in ((os.environ['DELTA_HISTORICAL'], [os.environ['DELTA_BASELINE']]),
                              (scenario, windows)):
-        candidates = [root/model/member/experiment/variable/'clim_monthly',
-                      root/model/experiment/variable/'clim_monthly']
+        candidates = [root/model/member/experiment/variable/stage,
+                      root/model/experiment/variable/stage]
         directory = next((p for p in candidates if p.is_dir()), None)
         if directory is None:
-            raise SystemExit(f'ERROR: Missing monthly directory: {candidates[0]}')
+            raise SystemExit(f'ERROR: Missing {mode} directory: {candidates[0]}')
         for tag in tags:
-            for month in range(1, 13):
-                path = directory/f'ipcc_esgf_{model}_{experiment}_{member}_{variable}_clim_month_{month:02d}_{tag}.nc'
+            for token in tokens:
+                path = directory/f'ipcc_esgf_{model}_{experiment}_{member}_{variable}_clim_{field}_{token}_{tag}.nc'
                 if not path.is_file():
-                    raise SystemExit(f'ERROR: Missing monthly delta input: {path}')
-print('MONTHLY DELTA INPUT COVERAGE: PASS', flush=True)
+                    raise SystemExit(f'ERROR: Missing {mode} delta input: {path}')
+print(f'{mode.upper()} DELTA INPUT COVERAGE: PASS', flush=True)
 PY_DELTA_PREFLIGHT
 fi
 
@@ -256,8 +260,8 @@ for group in "${FUTURE_GROUPS[@]}"; do
   fi
 
   if ! HIST_DIR="$(ipcc_esgf_monthly_stage_dir_for_group "$ROOT" "$model" "$member" "$HISTORICAL_SCENARIO" "$v" "$CLIM_STAGE")"; then
-    if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-      echo "ERROR: Missing historical monthly climatologies: $model $member $v" >&2
+    if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+      echo "ERROR: Missing historical ${CLIMATOLOGY_MODE} climatologies: $model $member $v" >&2
       exit 1
     fi
     echo "WARN: Historical climatology directory not found, skipping MODEL=${model} MEMBER=${member} VAR=${v}"
@@ -325,8 +329,8 @@ for group in "${FUTURE_GROUPS[@]}"; do
 
   member="$hist_member"
   BASELINE_FILE="${HIST_DIR}/${DATASET_LABEL}_${model}_${HISTORICAL_SCENARIO}_${member}_${v}_clim_${BASELINE_TAG}.nc"
-  if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-    BASELINE_FILE="${HIST_DIR}/${DATASET_LABEL}_${model}_${HISTORICAL_SCENARIO}_${member}_${v}_clim_month_{month}_${BASELINE_TAG}.nc"
+  if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+    BASELINE_FILE="${HIST_DIR}/${DATASET_LABEL}_${model}_${HISTORICAL_SCENARIO}_${member}_${v}_clim_${period_field}_{${period_field}}_${BASELINE_TAG}.nc"
   fi
   DELTA_PREFIX="${DATASET_LABEL}_${model}_${scen}_${member}_${v}"
   delta_mode="$(delta_mode_for_var "$v")"
@@ -347,10 +351,10 @@ for group in "${FUTURE_GROUPS[@]}"; do
     fi
 
     future_file="${SSP_DIR}/${DATASET_LABEL}_${model}_${scen}_${member}_${v}_clim_${future_tag}.nc"
-    if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-      future_file="${SSP_DIR}/${DATASET_LABEL}_${model}_${scen}_${member}_${v}_clim_month_{month}_${future_tag}.nc"
+    if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+      future_file="${SSP_DIR}/${DATASET_LABEL}_${model}_${scen}_${member}_${v}_clim_${period_field}_{${period_field}}_${future_tag}.nc"
     fi
-    if [[ "$CLIMATOLOGY_MODE" == monthly || -f "$future_file" ]]; then
+    if [[ "$CLIMATOLOGY_MODE" != whole || -f "$future_file" ]]; then
       jid=$(DATASET_LABEL="${DATASET_LABEL}_${model}_${scen}_${member}" \
         VAR="$v" \
         BASELINE_FILE="$BASELINE_FILE" \

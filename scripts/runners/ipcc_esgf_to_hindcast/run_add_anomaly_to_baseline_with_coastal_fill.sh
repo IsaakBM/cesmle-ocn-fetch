@@ -32,16 +32,21 @@ case "$CLIMATOLOGY_MODE" in
   whole) CLIM_STAGE=clim_windows; DELTA_STAGE=delta_windows ;;
   monthly)
     CLIM_STAGE=clim_monthly; DELTA_STAGE=delta_monthly
-    if [[ -z "$ADD_SCRATCH_ROOT" ]]; then
-      echo "ERROR: Monthly downscaling requires ADD_SCRATCH_ROOT" >&2
-      exit 1
-    fi
+    period_field=month; period_template=__MONTH__
     ;;
-  *) echo "ERROR: CLIMATOLOGY_MODE must be whole or monthly" >&2; exit 1 ;;
+  seasonal)
+    CLIM_STAGE=clim_seasonal; DELTA_STAGE=delta_seasonal
+    period_field=season; period_template=__SEASON__
+    ;;
+  *) echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
 esac
 default_mask="${GLORYS_ROOT}/thetao/clim_windows/glorys12v1_thetao_clim_${BASELINE_TAG}.nc"
-if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-  default_mask="${GLORYS_ROOT}/thetao/clim_monthly/glorys12v1_thetao_clim_month_{month}_${BASELINE_TAG}.nc"
+if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+  if [[ -z "$ADD_SCRATCH_ROOT" ]]; then
+    echo "ERROR: ${CLIMATOLOGY_MODE^} downscaling requires ADD_SCRATCH_ROOT" >&2
+    exit 1
+  fi
+  default_mask="${GLORYS_ROOT}/thetao/${CLIM_STAGE}/glorys12v1_thetao_clim_${period_field}_{${period_field}}_${BASELINE_TAG}.nc"
 fi
 COASTAL_MASK_FILE="${COASTAL_MASK_FILE:-$default_mask}"
 COASTAL_MASK_VAR="${COASTAL_MASK_VAR:-thetao}"
@@ -114,11 +119,13 @@ if (( ${#DISCOVERED_GROUPS[@]} == 0 )); then
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
+if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
   ADD_GROUPS="$(printf '%s\n' "${DISCOVERED_GROUPS[@]}")" \
   ADD_MODELS="${MODELS[*]}" ADD_SCENARIOS="${SCENARIOS[*]}" ADD_VARS="${VARS[*]}" \
-  python3 - <<'PY_ADD_GROUPS'
+  python3 - "$CLIMATOLOGY_MODE" <<'PY_ADD_GROUPS'
 import os
+import sys
+mode = sys.argv[1]
 rows = [line.split('\t') for line in os.environ['ADD_GROUPS'].splitlines()]
 models = os.environ['ADD_MODELS'].split() or sorted({row[0] for row in rows})
 scenarios = os.environ['ADD_SCENARIOS'].split() or sorted({row[2] for row in rows})
@@ -127,7 +134,7 @@ for model in models:
     for scenario in scenarios:
         for variable in variables:
             assert any(row[0] == model and row[2] == scenario and row[3] == variable for row in rows), (
-                f'Missing monthly delta group: {model} {scenario} {variable}')
+                f'Missing {mode} delta group: {model} {scenario} {variable}')
 PY_ADD_GROUPS
 fi
 
@@ -172,13 +179,13 @@ for group in "${DISCOVERED_GROUPS[@]}"; do
     continue
   fi
 
-  if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
+  if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
     if [[ "$target_label" == glorys ]]; then
-      baseline_file_template="__BASELINE_ROOT__/__TGT_VAR__/clim_monthly/glorys12v1___TGT_VAR___clim_month___MONTH_____BASELINE_TAG__.nc"
+      baseline_file_template="__BASELINE_ROOT__/__TGT_VAR__/${CLIM_STAGE}/glorys12v1___TGT_VAR___clim_${period_field}_${period_template}___BASELINE_TAG__.nc"
     else
-      baseline_file_template="__BASELINE_ROOT__/__TGT_VAR__/clim_monthly/global_ocean_biogeochemistry_hindcast___TGT_VAR___clim_month___MONTH_____BASELINE_TAG___grid_0p05_global.nc"
+      baseline_file_template="__BASELINE_ROOT__/__TGT_VAR__/${CLIM_STAGE}/global_ocean_biogeochemistry_hindcast___TGT_VAR___clim_${period_field}_${period_template}___BASELINE_TAG___grid_0p05_global.nc"
     fi
-    anomaly_file_template="__ANOMALY_ROOT__/__SRC_VAR__/${expected_delta_stage}/ipcc_esgf_${model}_${scenario}_${member}___SRC_VAR___month___MONTH___delta___WINDOW___minus___BASELINE_TAG___grid_${expected_delta_stage##*_}_global.nc"
+    anomaly_file_template="__ANOMALY_ROOT__/__SRC_VAR__/${expected_delta_stage}/ipcc_esgf_${model}_${scenario}_${member}___SRC_VAR___${period_field}_${period_template}_delta___WINDOW___minus___BASELINE_TAG___grid_${expected_delta_stage##*_}_global.nc"
   fi
 
   if ! delta_dir="$(ipcc_esgf_monthly_stage_dir_for_group "$IPCC_ROOT" "$model" "$member" "$scenario" "$var" "$expected_delta_stage")"; then
@@ -243,7 +250,7 @@ for group in "${DISCOVERED_GROUPS[@]}"; do
 done
 }
 
-if [[ "$CLIMATOLOGY_MODE" == monthly && "${RUN:-yes}" == yes ]]; then
+if [[ "$CLIMATOLOGY_MODE" != whole && "${RUN:-yes}" == yes ]]; then
   # Dry-run all source groups first so a missing late variable cannot cause a
   # partly submitted model batch. The generic runner checks every month/window.
   RUN=no process_groups

@@ -337,6 +337,71 @@ class SafeguardTests(unittest.TestCase):
                 self.assertFalse(list((self.root/'add_scratch').iterdir()))
                 self.assertFalse(list((self.root/'add_native').glob('.*.lock')))
 
+    def test_seasonal_delta_and_downscaling_keep_future_bounds(self):
+        import datetime as dt
+        import netCDF4 as nc
+
+        seasons = {'DJF': (12, 2, 28, 1), 'MAM': (3, 5, 31, 4),
+                   'JJA': (6, 8, 31, 7), 'SON': (9, 11, 30, 10)}
+        for index, (season, (first, last, day, _)) in enumerate(seasons.items(), 1):
+            for role, year, value in (('baseline', 2006, 10.), ('future', 2050, 10. + index),
+                                      ('trusted', 2006, 20.)):
+                start = dt.datetime(year - (season == 'DJF'), first, 1)
+                end = dt.datetime(year + 8, last, day)
+                midpoint = start + dt.timedelta(days=(end - start).days // 2)
+                path = self.root/f'{role}_{season}.nc'
+                self.field(value, midpoint.date().isoformat()).to_netcdf(path)
+                with nc.Dataset(path, 'r+') as ds:
+                    ds.createDimension('bnds', 2)
+                    bounds = ds.createVariable('time_bnds', 'f8', ('time', 'bnds'))
+                    time = ds.variables['time']
+                    units = f'days since {start.year}-01-01'
+                    calendar = 'proleptic_gregorian'
+                    for coordinate in (time, bounds):
+                        coordinate.setncatts(dict(units=units, calendar=calendar))
+                    time.climatology = 'time_bnds'
+                    time[:] = nc.date2num([midpoint], units, calendar)
+                    bounds[:] = nc.date2num([[start, end]], units, calendar)
+                    ds.setncatts(dict(climatology_product_type='seasonal', climatology_season=season,
+                                     climatology_season_years='9', climatology_selected_timesteps='27',
+                                     climatology_weighting='source-calendar month lengths',
+                                     climatology_window_start=start.date().isoformat(),
+                                     climatology_window_end=end.date().isoformat()))
+        grid = self.root/'grid.txt'
+        grid.write_text('gridtype = lonlat\nxsize = 2\nysize = 2\nxfirst = 0\nxinc = 2\nyfirst = -1\nyinc = 2\n')
+        scratch, delta, output = (self.root/name for name in ('scratch', 'delta', 'downscaled'))
+        common = dict(VAR='thetao', CLIMATOLOGY_MODE='seasonal', BASELINE_TAG='2006-2014',
+                      FUTURE_TAG='2050-2058', OUT_PREFIX='fixture')
+        result = self.run_script(
+            DELTA, **common, DELTA_MODE='additive', DELTA_SCRATCH_ROOT=str(scratch),
+            BASELINE_FILE=str(self.root/'baseline_{season}.nc'),
+            FUTURE_FILE=str(self.root/'future_{season}.nc'), OUT_DIR=str(delta),
+            REGRID_DELTA='yes', GRIDFILE=str(grid), METHOD='remapnn',
+            REGRID_OUT_DIR=str(self.root/'delta_regrid'), REGRID_SUFFIX='grid_fixture',
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_script(
+            ADD, **common, ANOMALY_MODE='additive', ADD_SCRATCH_ROOT=str(scratch),
+            BASELINE_FILE=str(self.root/'trusted_{season}.nc'),
+            ANOMALY_FILE=str(self.root/'delta_regrid/fixture_season_{season}_delta_2050-2058_minus_2006-2014_grid_fixture.nc'),
+            COASTAL_MASK_FILE=str(self.root/'trusted_{season}.nc'), COASTAL_MASK_VAR='thetao',
+            OUT_DIR=str(output), REGRID_OUTPUT='yes', REGRID_METHOD='remapnn',
+            REGRID_GRIDFILE=str(grid), REGRID_OUT_DIR=str(self.root/'downscaled_regrid'),
+            REGRID_SUFFIX='grid_fixture',
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for index, (season, (_, last, day, month)) in enumerate(seasons.items(), 1):
+            stem = f'fixture_season_{season}_downscaled_2050-2058'
+            start = '2049-12-01' if season == 'DJF' else f'2050-{month-1:02d}-01'
+            end = f'2058-{last:02d}-{day:02d}'
+            for path in (output/f'{stem}.nc', self.root/'downscaled_regrid'/f'{stem}_grid_fixture.nc'):
+                self.assert_climatology_time(path, month, start, end)
+                with xr.open_dataset(path) as ds:
+                    np.testing.assert_allclose(ds.thetao, 20. + index)
+                    self.assertEqual(ds.attrs['climatology_season'], season)
+                    self.assertEqual(int(ds.attrs['climatology_season_years']), 9)
+        self.assertFalse(list(scratch.iterdir()))
+
     def test_log_ratio_factor_bounds_mask_extremes(self):
         base = self.root/'base.nc'; future_path = self.root/'future.nc'; out = self.root/'out'
         baseline = self.field(1.).rename('chl')
@@ -2312,7 +2377,7 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
                     folder = Path(config['OUT_DIR']); folder.mkdir()
                     product = folder/f'{config["OUT_PREFIX"]}_delta_{config["FUTURE_TAG"]}_minus_{config["BASELINE_TAG"]}.nc'
                     data = json.loads(Path(config['FUTURE_FILE']).read_text())
-                    addition = bool(config.get('ADD_MONTH'))
+                    addition = bool(config.get('ADD_MONTH') or config.get('ADD_SEASON'))
                     prefix = 'downscaling' if addition else 'delta'
                     future_key = 'anomaly' if addition else 'future'
                     data['field_mode'] = config.get('ANOMALY_MODE' if addition else 'DELTA_MODE', 'additive')
@@ -2465,6 +2530,54 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
             self.run_batch()
         self.assertTrue(lock.is_dir())
         self.assertFalse(self.calls)
+
+
+class SeasonalPairBatchTests(unittest.TestCase):
+    setUp = MonthlyDeltaBatchTests.setUp
+    run_batch = MonthlyDeltaBatchTests.run_batch
+
+    def test_pairs_four_matching_seasons_and_rejects_wrong_mask(self):
+        import datetime as dt
+
+        self.env.update(CLIMATOLOGY_MODE='seasonal', FUTURE_TAG='2050-2058',
+                        BASELINE_FILE=str(self.root/'baseline_{season}.nc'),
+                        FUTURE_FILE=str(self.root/'future_{season}.nc'))
+        seasons = {'DJF': (12, 2, 28), 'MAM': (3, 5, 31),
+                   'JJA': (6, 8, 31), 'SON': (9, 11, 30)}
+        for role, year in (('baseline', 2006), ('future', 2050), ('mask', 2006)):
+            for season, (first, last, day) in seasons.items():
+                start = dt.datetime(year - (season == 'DJF'), first, 1)
+                end = dt.datetime(year + 8, last, day)
+                midpoint = start + dt.timedelta(days=(end - start).days // 2)
+                data = dict(climatology_product_type='seasonal', climatology_season=season,
+                            climatology_season_years='9', climatology_selected_timesteps='27',
+                            climatology_weighting='source-calendar month lengths',
+                            climatology_window_start=start.date().isoformat(),
+                            climatology_window_end=end.date().isoformat(),
+                            bounds=[[start.toordinal(), end.toordinal()]], time=[midpoint.toordinal()])
+                (self.root/f'{role}_{season}.nc').write_text(json.dumps(data))
+
+        self.run_batch()
+        self.assertEqual([job['DELTA_SEASON'] for job in self.jobs], list(seasons))
+        out = self.root/'out'
+        for season in seasons:
+            product = out/f'fixture_season_{season}_delta_2050-2058_minus_2006-2014.nc'
+            future = json.loads((self.root/f'future_{season}.nc').read_text())
+            self.assertEqual(json.loads(product.read_text())['bounds'], future['bounds'])
+
+        self.env.update(ADD_SCRATCH_ROOT=self.env['DELTA_SCRATCH_ROOT'], REGRID_OUTPUT='no',
+                        ANOMALY_FILE=self.env['FUTURE_FILE'], COASTAL_MASK_VAR='thetao',
+                        COASTAL_MASK_FILE=str(self.root/'mask_{season}.nc'))
+        self.jobs.clear()
+        self.run_batch('addition')
+        self.assertEqual([job['ADD_SEASON'] for job in self.jobs], list(seasons))
+        self.assertEqual(self.jobs[0]['OUTPUT_TIME_START'], '2049-12-01')
+        self.assertEqual(self.jobs[0]['OUTPUT_TIME_END'], '2058-02-28')
+        self.jobs.clear()
+        (self.root/'mask_SON.nc').write_text((self.root/'mask_DJF.nc').read_text())
+        with self.assertRaisesRegex(SystemExit, 'Seasonal product/season/count mismatch'):
+            self.run_batch('addition')
+        self.assertEqual(self.jobs, [])
 
 
 class MonthlyDeltaRunnerTests(unittest.TestCase):

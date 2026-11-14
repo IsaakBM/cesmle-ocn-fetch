@@ -37,12 +37,12 @@ RUN="${RUN:-yes}"
 CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
 ADD_SCRATCH_ROOT="${ADD_SCRATCH_ROOT:-}"
 EXCLUDE_NODES="${EXCLUDE_NODES:-${SBATCH_EXCLUDE:-}}"
-if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly ]]; then
-  echo "ERROR: CLIMATOLOGY_MODE must be whole or monthly" >&2
+if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly && "$CLIMATOLOGY_MODE" != seasonal ]]; then
+  echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2
   exit 1
 fi
-if [[ "$CLIMATOLOGY_MODE" == monthly && -z "$ADD_SCRATCH_ROOT" ]]; then
-  echo "ERROR: Monthly downscaling requires ADD_SCRATCH_ROOT" >&2
+if [[ "$CLIMATOLOGY_MODE" != whole && -z "$ADD_SCRATCH_ROOT" ]]; then
+  echo "ERROR: ${CLIMATOLOGY_MODE^} downscaling requires ADD_SCRATCH_ROOT" >&2
   exit 1
 fi
 VAR_MAP_SPEC="${VAR_MAP_SPEC:-chl:chl o2:o2}"
@@ -130,6 +130,8 @@ render_template() {
   template="${template//__FORCING_LABEL__/${FORCING_LABEL}}"
   local month_token='{month}'
   template="${template//__MONTH__/$month_token}"
+  local season_token='{season}'
+  template="${template//__SEASON__/$season_token}"
   printf '%s\n' "$template"
 }
 
@@ -195,27 +197,35 @@ echo "ANOMALY MODE SPEC    : ${ANOMALY_MODE_SPEC:-<none>}"
 echo "REGRID OUTPUT        : ${REGRID_OUTPUT}"
 echo "RUN                  : ${RUN}"
 
-if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-  # Resolve every requested calendar month/window before any submission.
+if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+  # Resolve every requested period and window before any submission.
   for spec in "${VAR_MAP[@]}"; do
     src_var="${spec%%:*}"; tgt_var="${spec##*:}"
-    monthly_baseline="$(render_template "$BASELINE_FILE_TEMPLATE" "$src_var" "$tgt_var")"
-    monthly_mask="$COASTAL_MASK_FILE"
+    period_baseline="$(render_template "$BASELINE_FILE_TEMPLATE" "$src_var" "$tgt_var")"
+    period_mask="$COASTAL_MASK_FILE"
     if [[ -n "$COASTAL_MASK_FILE_TEMPLATE" ]]; then
-      monthly_mask="$(render_template "$COASTAL_MASK_FILE_TEMPLATE" "$src_var" "$tgt_var")"
+      period_mask="$(render_template "$COASTAL_MASK_FILE_TEMPLATE" "$src_var" "$tgt_var")"
     fi
     for window in "${WINDOWS[@]}"; do
-      monthly_anomaly="$(render_template "$ANOMALY_FILE_TEMPLATE" "$src_var" "$tgt_var" "$window")"
-      python3 - "$monthly_baseline" "$monthly_anomaly" "$monthly_mask" <<'PY_ADD_PREFLIGHT'
+      period_anomaly="$(render_template "$ANOMALY_FILE_TEMPLATE" "$src_var" "$tgt_var" "$window")"
+      python3 - "$CLIMATOLOGY_MODE" "$period_baseline" "$period_anomaly" "$period_mask" <<'PY_ADD_PREFLIGHT'
 import sys
 from pathlib import Path
-for template in sys.argv[1:3]:
-    assert '{month}' in template, f'Monthly input template lacks month token: {template}'
-for month in range(1, 13):
-    for template in sys.argv[1:]:
+mode, *templates = sys.argv[1:]
+if mode == 'monthly':
+    placeholder = '{month}'
+    tokens = [f'{month:02d}' for month in range(1, 13)]
+else:
+    placeholder = '{season}'
+    tokens = ('DJF', 'MAM', 'JJA', 'SON')
+for template in templates:
+    if template:
+        assert placeholder in template, f'{mode.title()} input template lacks {placeholder}: {template}'
+for token in tokens:
+    for template in templates:
         if template:
-            path = Path(template.replace('{month}', f'{month:02d}'))
-            assert path.is_file(), f'Missing monthly downscaling input: {path}'
+            path = Path(template.replace(placeholder, token))
+            assert path.is_file(), f'Missing {mode} downscaling input: {path}'
 PY_ADD_PREFLIGHT
     done
   done
@@ -270,9 +280,9 @@ for spec in "${VAR_MAP[@]}"; do
       OUT_REGRID_DIR="${OUTROOT}/${tgt_var}/0p25/${window}"
     fi
 
-    if [[ "$CLIMATOLOGY_MODE" == monthly ]]; then
-      OUT_NATIVE_DIR="${OUT_NATIVE_DIR}/monthly"
-      OUT_REGRID_DIR="${OUT_REGRID_DIR}/monthly"
+    if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+      OUT_NATIVE_DIR="${OUT_NATIVE_DIR}/${CLIMATOLOGY_MODE}"
+      OUT_REGRID_DIR="${OUT_REGRID_DIR}/${CLIMATOLOGY_MODE}"
     fi
 
     if [[ "$RUN" == "yes" ]]; then

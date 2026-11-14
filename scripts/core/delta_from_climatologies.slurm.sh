@@ -33,7 +33,7 @@
 
 set -euo pipefail
 
-# Shared monthly pair orchestration. Sourcing this existing worker defines only
+# Shared climatology pair orchestration. Sourcing this existing worker defines only
 # the helper; scientific delta execution below is reserved for direct runs.
 climatology_pair_batch() {
   python3 - "$@" <<'PY_DELTA_BATCH'
@@ -53,21 +53,27 @@ if addition:
     env.update(FUTURE_FILE=env['ANOMALY_FILE'],
                DELTA_SCRATCH_ROOT=env['ADD_SCRATCH_ROOT'],
                REGRID_DELTA=env['REGRID_OUTPUT'], GRIDFILE=env.get('REGRID_GRIDFILE', ''))
-monthly = env['CLIMATOLOGY_MODE'] == 'monthly'
+mode = env['CLIMATOLOGY_MODE']
+period_field = {'monthly': 'month', 'seasonal': 'season'}.get(mode)
+season_months = {'DJF': (12, 2), 'MAM': (3, 5), 'JJA': (6, 8), 'SON': (9, 11)}
+tokens = {'monthly': [f'{month:02d}' for month in range(1, 13)],
+          'seasonal': tuple(season_months)}.get(mode, ('',))
+placeholder = '{' + str(period_field) + '}'
 scratch = env['DELTA_SCRATCH_ROOT']
-if monthly and not scratch:
-    raise SystemExit('ERROR: Monthly deltas require DELTA_SCRATCH_ROOT')
+if period_field and not scratch:
+    raise SystemExit(f'ERROR: {mode.title()} deltas require DELTA_SCRATCH_ROOT')
 root = Path(scratch).resolve()
 root.mkdir(parents=True, exist_ok=True)
+input_keys = ['BASELINE_FILE', 'FUTURE_FILE']
+if addition and env.get('COASTAL_MASK_FILE'):
+    input_keys.append('COASTAL_MASK_FILE')
+if period_field and any(placeholder not in env[key] for key in input_keys):
+    raise SystemExit(f'ERROR: {mode.title()} input templates must contain {placeholder}')
+
 pairs = []
-for month in range(1, 13) if monthly else (0,):
-    token = f'{month:02d}'
-    if monthly and any('{month}' not in env[key] for key in ('BASELINE_FILE', 'FUTURE_FILE')):
-        raise SystemExit('ERROR: Monthly input templates must contain {month}')
-    paths = [Path(env[key].replace('{month}', token)).resolve()
-             for key in ('BASELINE_FILE', 'FUTURE_FILE')]
-    if addition and env.get('COASTAL_MASK_FILE'):
-        paths.append(Path(env['COASTAL_MASK_FILE'].replace('{month}', token)).resolve())
+for token in tokens:
+    paths = [Path(env[key].replace(placeholder, token)).resolve() for key in input_keys]
+    future_dates = {}
     for index, (path, tag) in enumerate(zip(paths, (env['BASELINE_TAG'], env['FUTURE_TAG'], env['BASELINE_TAG']))):
         if not path.is_file():
             raise SystemExit(f'ERROR: Missing delta input: {path}')
@@ -75,32 +81,46 @@ for month in range(1, 13) if monthly else (0,):
             variable = env.get('COASTAL_MASK_VAR') or env['VAR'] if index == 2 else env['VAR']
             if variable not in ds.variables:
                 raise SystemExit(f'ERROR: Missing variable in {path}')
-            if monthly:
+            if period_field:
                 import calendar
                 import datetime as dt
                 import numpy as np
                 a, b = map(int, tag.split('-'))
-                if (getattr(ds, 'climatology_product_type', '') != 'monthly'
-                        or int(getattr(ds, 'climatology_month', 0)) != month
-                        or int(getattr(ds, 'climatology_selected_timesteps', 0)) != b - a + 1):
-                    raise SystemExit(f'ERROR: Monthly product/month/count mismatch: {path}')
-                start = dt.datetime(a, month, 1)
-                end = dt.datetime(b, month, calendar.monthrange(b, month)[1])
-                if (ds.climatology_window_start != start.date().isoformat()
-                        or ds.climatology_window_end != end.date().isoformat()):
-                    raise SystemExit(f'ERROR: Monthly window mismatch: {path}')
+                years = b - a + 1
+                start_year = a
+                count = years
+                if mode == 'monthly':
+                    first_month = last_month = int(token)
+                    matches = int(getattr(ds, 'climatology_month', 0)) == first_month
+                else:
+                    first_month, last_month = season_months[token]
+                    start_year -= token == 'DJF'
+                    count *= 3
+                    matches = (getattr(ds, 'climatology_season', '') == token
+                               and int(getattr(ds, 'climatology_season_years', 0)) == years
+                               and bool(getattr(ds, 'climatology_weighting', '')))
+                if (getattr(ds, 'climatology_product_type', '') != mode or not matches
+                        or int(getattr(ds, 'climatology_selected_timesteps', 0)) != count):
+                    raise SystemExit(f'ERROR: {mode.title()} product/{period_field}/count mismatch: {path}')
+                start = dt.datetime(start_year, first_month, 1)
+                end = dt.datetime(b, last_month, calendar.monthrange(b, last_month)[1])
+                start_text, end_text = start.date().isoformat(), end.date().isoformat()
+                if ds.climatology_window_start != start_text or ds.climatology_window_end != end_text:
+                    raise SystemExit(f'ERROR: {mode.title()} window mismatch: {path}')
+                if index == 1:
+                    future_dates.update(OUTPUT_TIME_START=start_text, OUTPUT_TIME_END=end_text)
                 time, bounds = ds.variables['time'], ds.variables['time_bnds']
                 if (time.shape != (1,) or bounds.shape != (1, 2)
                         or time.climatology != 'time_bnds' or time.units != bounds.units
                         or time.calendar != bounds.calendar or time.calendar != 'proleptic_gregorian'):
-                    raise SystemExit(f'ERROR: Invalid monthly time encoding: {path}')
+                    raise SystemExit(f'ERROR: Invalid {mode} time encoding: {path}')
                 np.testing.assert_allclose(bounds[:], nc.date2num([[start, end]], time.units, time.calendar),
                                            rtol=0, atol=1e-8)
                 midpoint = start + dt.timedelta(days=(end - start).days // 2)
                 np.testing.assert_allclose(time[:], nc.date2num([midpoint], time.units, time.calendar),
                                            rtol=0, atol=1e-8)
     signatures = [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
-    pairs.append((token if monthly else '', paths, signatures))
+    pairs.append((token, paths, signatures, future_dates))
 
 out = Path(env['OUT_DIR']).resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -134,16 +154,19 @@ def stop(signum, frame):
 signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGINT, stop)
 
-def validate_monthly_product(path, baseline, future, mask_source=None):
+def validate_period_product(path, baseline, future, mask_source=None):
     """Reject metadata loss before any native/remapped file is published."""
-    if not monthly:
+    if not period_field:
         return
     import numpy as np
     with nc.Dataset(path) as result, nc.Dataset(future) as reference, nc.Dataset(baseline) as historical:
-        for key in ('climatology_product_type', 'climatology_month', 'climatology_selected_timesteps',
-                    'climatology_window_start', 'climatology_window_end'):
+        keys = ['climatology_product_type', f'climatology_{period_field}', 'climatology_selected_timesteps',
+                'climatology_window_start', 'climatology_window_end']
+        if mode == 'seasonal':
+            keys.extend(('climatology_season_years', 'climatology_weighting'))
+        for key in keys:
             if str(getattr(result, key, '')) != str(getattr(reference, key, '')):
-                raise ValueError(f'Monthly output metadata mismatch: {key}: {path}')
+                raise ValueError(f'{mode.title()} output metadata mismatch: {key}: {path}')
         time, bounds = result.variables['time'], result.variables['time_bnds']
         ref_time, ref_bounds = reference.variables['time'], reference.variables['time_bnds']
         if (time.shape != (1,) or bounds.shape != (1, 2) or time.climatology != 'time_bnds'
@@ -151,7 +174,7 @@ def validate_monthly_product(path, baseline, future, mask_source=None):
                 or getattr(time, 'bounds', None) is not None
                 or time.units != bounds.units or time.units != ref_time.units
                 or time.calendar != bounds.calendar or time.calendar != ref_time.calendar):
-            raise ValueError(f'Monthly output time encoding mismatch: {path}')
+            raise ValueError(f'{mode.title()} output time encoding mismatch: {path}')
         np.testing.assert_array_equal(time[:], ref_time[:])
         np.testing.assert_array_equal(bounds[:], ref_bounds[:])
         field = result.variables[env['VAR']]
@@ -159,28 +182,28 @@ def validate_monthly_product(path, baseline, future, mask_source=None):
                           '1' if env.get('DELTA_MODE') == 'log_ratio' else
                           getattr(reference.variables[env['VAR']], 'units', ''))
         if not expected_units or getattr(field, 'units', '') != expected_units:
-            raise ValueError(f'Monthly output scientific units mismatch: {path}')
+            raise ValueError(f'{mode.title()} output scientific units mismatch: {path}')
         mode_key = 'anomaly_mode' if addition else 'delta_mode'
         if getattr(field, mode_key, '') != env.get('ANOMALY_MODE' if addition else 'DELTA_MODE', 'additive'):
-            raise ValueError(f'Monthly output calculation-mode annotation mismatch: {path}')
+            raise ValueError(f'{mode.title()} output calculation-mode annotation mismatch: {path}')
         provenance = 'downscaling' if addition else 'delta'
         future_key = 'anomaly' if addition else 'future'
         for key, expected in ((f'{provenance}_baseline_file', baseline),
                               (f'{provenance}_{future_key}_file', future)):
             if getattr(result, key, '') != str(expected):
-                raise ValueError(f'Monthly output provenance mismatch: {key}: {path}')
+                raise ValueError(f'{mode.title()} output provenance mismatch: {key}: {path}')
         if addition:
             if getattr(result, 'downscaling_coastal_mask_file', '') != (str(mask_source) if mask_source else ''):
-                raise ValueError(f'Monthly output mask provenance mismatch: {path}')
+                raise ValueError(f'{mode.title()} output mask provenance mismatch: {path}')
         log_ratio = env.get('ANOMALY_MODE' if addition else 'DELTA_MODE') == 'log_ratio'
         if log_ratio:
             mask = f'{env["VAR"]}_log_ratio_qc_valid'
             if (getattr(result, 'log_ratio_qc_mask_variable', '') != mask
                     or mask not in result.variables or result.variables[mask].shape != field.shape):
-                raise ValueError(f'Monthly output QC linkage mismatch: {path}')
+                raise ValueError(f'{mode.title()} output QC linkage mismatch: {path}')
 
 try:
-    for month, paths, signatures in pairs:
+    for token, paths, signatures, future_dates in pairs:
         if signatures != [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]:
             raise SystemExit('ERROR: Delta sources changed after preflight')
         # Include the high-resolution target and QC/remapping intermediates in
@@ -213,9 +236,10 @@ try:
         with tempfile.TemporaryDirectory(prefix='delta_', dir=root) as work_text:
             work = Path(work_text)
             job_env = dict(env, CLIMATOLOGY_MODE='whole', DELTA_SCRATCH_ROOT='',
-                           DELTA_MONTH=month, OUT_DIR=str(work/'native'),
+                           DELTA_MONTH=token if mode == 'monthly' else '',
+                           DELTA_SEASON=token if mode == 'seasonal' else '', OUT_DIR=str(work/'native'),
                            REGRID_OUT_DIR=str(work/'regrid'), TMP_DIR=str(work/'tmp'),
-                           OUT_PREFIX=env['OUT_PREFIX'] + (f'_month_{month}' if month else ''))
+                           OUT_PREFIX=env['OUT_PREFIX'] + (f'_{period_field}_{token}' if token else ''))
             for role, path in zip(('BASELINE', 'FUTURE', 'MASK'), paths):
                 destination = work / f'{role.lower()}.nc'
                 print(f'[COPY IN] {path}', flush=True)
@@ -223,18 +247,15 @@ try:
                 job_env[f'{role}_FILE'] = str(destination)
                 job_env[f'DELTA_{role}_SOURCE'] = str(path)
             if addition:
-                job_env.update(ADD_SCRATCH_ROOT='', ADD_MONTH=month,
+                job_env.update(ADD_SCRATCH_ROOT='', ADD_MONTH=job_env['DELTA_MONTH'],
+                               ADD_SEASON=job_env['DELTA_SEASON'],
                                ANOMALY_FILE=job_env['FUTURE_FILE'],
                                ADD_BASELINE_SOURCE=str(paths[0]), ADD_ANOMALY_SOURCE=str(paths[1]),
                                ADD_COASTAL_MASK_SOURCE='')
                 if len(paths) == 3:
                     job_env['COASTAL_MASK_FILE'] = job_env['MASK_FILE']
                     job_env['ADD_COASTAL_MASK_SOURCE'] = str(paths[2])
-                if month:
-                    import calendar
-                    a, b = map(int, env['FUTURE_TAG'].split('-'))
-                    job_env.update(OUTPUT_TIME_START=f'{a}-{month}-01',
-                                   OUTPUT_TIME_END=f'{b}-{month}-{calendar.monthrange(b, int(month))[1]:02d}')
+                job_env.update(future_dates)
                 for key, flag in (('ANOMALY_GRIDFILE', 'REMAP_ANOMALY_TO_BASELINE'),
                                   ('REGRID_GRIDFILE', 'REGRID_OUTPUT')):
                     if env.get(flag) == 'yes':
@@ -243,7 +264,7 @@ try:
             if env['REGRID_DELTA'] == 'yes':
                 shutil.copyfile(env['GRIDFILE'], work/'grid.txt')
                 job_env['GRIDFILE'] = str(work/'grid.txt')
-            print(f'[CALCULATE] month={month or "whole"}', flush=True)
+            print(f'[CALCULATE] {period_field or "window"}={token or "whole"}', flush=True)
             run(['bash', sys.argv[1]], env=job_env)
             if signatures != [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]:
                 raise SystemExit('ERROR: Delta sources changed during calculation')
@@ -256,7 +277,7 @@ try:
                 if len(products) != 1:
                     raise SystemExit(f'ERROR: Expected exactly one delta in {source_dir}')
                 product = products[0]
-                validate_monthly_product(product, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
+                validate_period_product(product, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
                 products_to_publish.append((product, destination_dir))
             for product, destination_dir in products_to_publish:
                 destination_dir.mkdir(parents=True, exist_ok=True)
@@ -268,7 +289,7 @@ try:
                     with nc.Dataset(staged) as ds, nc.Dataset(product) as original:
                         if ds.variables[env['VAR']].shape != original.variables[env['VAR']].shape:
                             raise SystemExit('ERROR: Delta copy-back shape mismatch')
-                    validate_monthly_product(staged, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
+                    validate_period_product(staged, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
                     os.replace(staged, destination_dir/product.name)
                 print(f'[PUBLISHED] {destination_dir/product.name}', flush=True)
 finally:
@@ -312,9 +333,9 @@ fi
 #                       (default: <OUT_DIR>/regridded)
 #   REGRID_SUFFIX     : suffix for regridded deltas
 #                       (default: <gridfile basename>)
-#   CLIMATOLOGY_MODE  : whole | monthly (default: whole); monthly input paths
-#                       must contain {month}, expanded to 01..12
-#   DELTA_SCRATCH_ROOT: private workspaces under this root; required for monthly
+#   CLIMATOLOGY_MODE  : whole | monthly | seasonal (default: whole). Input templates
+#                       use {month} (01..12) or {season} (DJF, MAM, JJA, SON)
+#   DELTA_SCRATCH_ROOT: private workspaces under this root; required for monthly and seasonal modes
 # ==============================================================================
 DATASET_LABEL="${DATASET_LABEL:-dataset}"
 VAR="${VAR:-}"
@@ -336,13 +357,14 @@ GRIDFILE="${GRIDFILE:-}"
 METHOD="${METHOD:-remapbil}"
 REGRID_OUT_DIR="${REGRID_OUT_DIR:-}"
 REGRID_SUFFIX="${REGRID_SUFFIX:-}"
-# Monthly mode accepts exact input templates containing {month} (01..12).
+# Monthly and seasonal modes accept exact templates with {month} or {season}.
 # One Slurm job processes twelve pairs sequentially; whole remains compatible.
 CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
 DELTA_SCRATCH_ROOT="${DELTA_SCRATCH_ROOT:-}"
 DELTA_MONTH="${DELTA_MONTH:-}"
-if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly ]]; then
-  echo "ERROR: Delta CLIMATOLOGY_MODE must be whole or monthly" >&2
+DELTA_SEASON="${DELTA_SEASON:-}"
+if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly && "$CLIMATOLOGY_MODE" != seasonal ]]; then
+  echo "ERROR: Delta CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2
   exit 1
 fi
 
@@ -353,12 +375,12 @@ if [[ -z "$VAR" || -z "$BASELINE_FILE" || -z "$FUTURE_FILE" || -z "$OUT_DIR" ]];
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" != monthly && ! -f "$BASELINE_FILE" ]]; then
+if [[ "$CLIMATOLOGY_MODE" == whole && ! -f "$BASELINE_FILE" ]]; then
   echo "ERROR: Baseline file not found: ${BASELINE_FILE}"
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" != monthly && ! -f "$FUTURE_FILE" ]]; then
+if [[ "$CLIMATOLOGY_MODE" == whole && ! -f "$FUTURE_FILE" ]]; then
   echo "ERROR: Future file not found: ${FUTURE_FILE}"
   exit 1
 fi
@@ -400,7 +422,7 @@ if [[ "$REGRID_DELTA" == "yes" ]]; then
   fi
 fi
 
-if [[ "$CLIMATOLOGY_MODE" == monthly || -n "$DELTA_SCRATCH_ROOT" ]]; then
+if [[ "$CLIMATOLOGY_MODE" != whole || -n "$DELTA_SCRATCH_ROOT" ]]; then
   # Keep orchestration here rather than introducing a second scientific worker.
   # Re-enter this same file (including Slurm's spooled copy) for each pair.
   export VAR BASELINE_FILE FUTURE_FILE OUT_DIR TMP_DIR OUT_PREFIX FUTURE_TAG BASELINE_TAG
@@ -501,12 +523,12 @@ PY_SPATIAL_CHECK
 finalize_delta() {
   python3 - "$1" "$FUTURE_FILE" "$VAR" "$DELTA_MODE" \
     "${DELTA_BASELINE_SOURCE:-$BASELINE_FILE}" "${DELTA_FUTURE_SOURCE:-$FUTURE_FILE}" \
-    "$BASELINE_TAG" "$FUTURE_TAG" "$DELTA_MONTH" <<'PY_DELTA_METADATA'
+    "$BASELINE_TAG" "$FUTURE_TAG" "$DELTA_MONTH" "$DELTA_SEASON" <<'PY_DELTA_METADATA'
 import sys
 import netCDF4 as nc
 import numpy as np
 
-path, future, variable, mode, baseline_source, future_source, base_tag, future_tag, month = sys.argv[1:]
+path, future, variable, mode, baseline_source, future_source, base_tag, future_tag, month, season = sys.argv[1:]
 with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
     if variable not in out.variables:
         raise ValueError(f'Missing scientific delta variable: {variable}')
@@ -525,6 +547,12 @@ with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
     if 'time' in source.variables and 'climatology' in source.variables['time'].ncattrs():
         time = source.variables['time']
         bound_name = time.climatology
+        if month or season:
+            dest_time = out.variables.get('time')
+            old_bounds = getattr(dest_time, 'climatology', getattr(dest_time, 'bounds', ''))
+            if (bound_name not in out.variables and old_bounds in out.variables
+                    and out.variables[old_bounds].dimensions == source.variables[bound_name].dimensions):
+                out.renameVariable(old_bounds, bound_name)
         for name in ('time', bound_name):
             src = source.variables[name]
             for dim in src.dimensions:
@@ -549,8 +577,8 @@ with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
             if decoded.month != int(month):
                 raise ValueError('Delta time differs from requested calendar month')
         np.testing.assert_array_equal(out.variables[bound_name][:], source.variables[bound_name][:])
-    elif month:
-        raise ValueError('Monthly delta is missing future climatology time encoding')
+    elif month or season:
+        raise ValueError('Delta is missing future climatology time encoding')
 PY_DELTA_METADATA
 }
 
@@ -558,10 +586,10 @@ echo "[STEP1] Clearing temporary delta; retaining existing output until replacem
 rm -f "${TMP_DELTA}"
 
 echo "[STEP2] Computing delta with mode: ${DELTA_MODE}"
-# Monthly high-resolution fields can exceed classic NetCDF size limits. Keep
+# High-resolution monthly and seasonal fields can exceed classic NetCDF size limits. Keep
 # them compressed in NetCDF4, as in the existing climatology workers.
 CDO_OUTPUT_ARGS=()
-if [[ -n "$DELTA_MONTH" ]]; then
+if [[ -n "$DELTA_MONTH$DELTA_SEASON" ]]; then
   CDO_OUTPUT_ARGS=(-f nc4c -z zip_1)
 fi
 if [[ "$DELTA_MODE" == "additive" ]]; then

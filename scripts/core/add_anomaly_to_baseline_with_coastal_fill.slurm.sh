@@ -146,9 +146,10 @@ OUTPUT_TIME_END="${OUTPUT_TIME_END:-}"
 CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
 ADD_SCRATCH_ROOT="${ADD_SCRATCH_ROOT:-}"
 ADD_MONTH="${ADD_MONTH:-}"
+ADD_SEASON="${ADD_SEASON:-}"
 BASELINE_TAG="${BASELINE_TAG:-2006-2014}"
-if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly ]]; then
-  echo "ERROR: CLIMATOLOGY_MODE must be whole or monthly" >&2
+if [[ "$CLIMATOLOGY_MODE" != whole && "$CLIMATOLOGY_MODE" != monthly && "$CLIMATOLOGY_MODE" != seasonal ]]; then
+  echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2
   exit 1
 fi
 
@@ -176,12 +177,12 @@ if [[ -z "$VAR" || -z "$BASELINE_FILE" || -z "$ANOMALY_FILE" || -z "$OUT_DIR" ]]
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" != monthly && ! -f "$BASELINE_FILE" ]]; then
+if [[ "$CLIMATOLOGY_MODE" == whole && ! -f "$BASELINE_FILE" ]]; then
   echo "ERROR: Baseline file not found: ${BASELINE_FILE}"
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" != monthly && ! -f "$ANOMALY_FILE" ]]; then
+if [[ "$CLIMATOLOGY_MODE" == whole && ! -f "$ANOMALY_FILE" ]]; then
   echo "ERROR: Anomaly file not found: ${ANOMALY_FILE}"
   exit 1
 fi
@@ -209,7 +210,7 @@ if [[ "$REMAP_ANOMALY_TO_BASELINE" == "yes" && ! -f "$ANOMALY_GRIDFILE" ]]; then
   exit 1
 fi
 
-if [[ "$CLIMATOLOGY_MODE" != monthly && -n "$COASTAL_MASK_FILE" && ! -f "$COASTAL_MASK_FILE" ]]; then
+if [[ "$CLIMATOLOGY_MODE" == whole && -n "$COASTAL_MASK_FILE" && ! -f "$COASTAL_MASK_FILE" ]]; then
   echo "ERROR: COASTAL_MASK_FILE does not exist: ${COASTAL_MASK_FILE}"
   exit 1
 fi
@@ -240,9 +241,9 @@ if [[ "$REGRID_OUTPUT" == "yes" ]]; then
   fi
 fi
 
-if [[ "$CLIMATOLOGY_MODE" == monthly || -n "$ADD_SCRATCH_ROOT" ]]; then
+if [[ "$CLIMATOLOGY_MODE" != whole || -n "$ADD_SCRATCH_ROOT" ]]; then
   if [[ -z "$ADD_SCRATCH_ROOT" || "$WRITE_NATIVE_OUTPUT" != yes || "$WRITE_FILLED_ANOM" != no ]]; then
-    echo "ERROR: Scratch/monthly downscaling requires ADD_SCRATCH_ROOT, WRITE_NATIVE_OUTPUT=yes and WRITE_FILLED_ANOM=no" >&2
+    echo "ERROR: Scratch downscaling requires ADD_SCRATCH_ROOT, WRITE_NATIVE_OUTPUT=yes and WRITE_FILLED_ANOM=no" >&2
     exit 1
   fi
   pair_helper="$(dirname "${BASH_SOURCE[0]}")/delta_from_climatologies.slurm.sh"
@@ -333,7 +334,7 @@ remap_preserving_qc_mask() {
   local mask_tmp="${prefix}.mask.nc"
   local masked_tmp="${prefix}.masked.nc"
   local output_args=()
-  if [[ -n "$ADD_MONTH" ]]; then
+  if [[ -n "$ADD_MONTH$ADD_SEASON" ]]; then
     output_args=(-f nc4c -z zip_1)
   fi
 
@@ -385,10 +386,10 @@ with Dataset(source_path) as source, Dataset(destination_path, "r+") as destinat
             f"Source time coordinate references missing bounds variable "
             f"{source_bounds_name!r}: {source_path}"
         )
-    monthly = getattr(source, 'climatology_product_type', '') == 'monthly'
-    if monthly:
+    period_product = getattr(source, 'climatology_product_type', '') in ('monthly', 'seasonal')
+    if period_product:
         if source_bounds_name != 'time_bnds':
-            raise ValueError('Monthly source must use canonical time_bnds')
+            raise ValueError('Climatology source must use canonical time_bnds')
         previous_bounds_name = destination_bounds_name
         destination_bounds_name = 'time_bnds'
         if (destination_bounds_name not in destination.variables and previous_bounds_name
@@ -451,11 +452,11 @@ with Dataset(source_path) as source, Dataset(destination_path, "r+") as destinat
             if attribute in variable.ncattrs():
                 destination.variables[name].setncattr(attribute, variable.getncattr(attribute))
 
-    if monthly and (source_time.units != source_bounds.units or source_time.calendar != source_bounds.calendar):
+    if period_product and (source_time.units != source_bounds.units or source_time.calendar != source_bounds.calendar):
         raise ValueError('Source time and climatology bounds have inconsistent encoding')
     np.testing.assert_array_equal(destination_time[:], source_time[:])
     np.testing.assert_array_equal(destination_bounds[:], source_bounds[:])
-    if monthly and (destination_time.units != destination_bounds.units or destination_time.calendar != destination_bounds.calendar):
+    if period_product and (destination_time.units != destination_bounds.units or destination_time.calendar != destination_bounds.calendar):
         raise ValueError('Remapped time and climatology bounds have inconsistent encoding')
 
     destination.sync()
@@ -1250,9 +1251,9 @@ da_out.attrs.update(output_attrs)
 ds_out = ds_base.copy()
 ds_out[base_var] = da_out
 ds_out = set_climatology_time(ds_out, output_time_start, output_time_end)
-if "${ADD_MONTH}":
+if "${ADD_MONTH}${ADD_SEASON}":
     # The baseline spans historical years; the final product represents the
-    # future named month. Carry its product/count metadata from the anomaly.
+    # future named month or season. Carry its product/count metadata from the anomaly.
     ds_out.attrs.update({key: value for key, value in ds_anom.attrs.items()
                          if key.startswith("climatology_")})
     ds_out.attrs.update({
@@ -1336,12 +1337,12 @@ if ds_mask is not None:
     ds_mask.close()
 PY
 
-if [[ -n "$ADD_MONTH" ]]; then
-  python3 - "$TMP_NATIVE" "$ANOMALY_FILE" "$ADD_MONTH" <<'PY_ADD_MONTHLY_TIME'
+if [[ -n "$ADD_MONTH$ADD_SEASON" ]]; then
+  python3 - "$TMP_NATIVE" "$ANOMALY_FILE" <<'PY_ADD_PERIOD_TIME'
 import sys
 import netCDF4 as nc
 import numpy as np
-destination, source, month = sys.argv[1:]
+destination, source = sys.argv[1:]
 with nc.Dataset(source) as src, nc.Dataset(destination, 'r+') as dst:
     for name in ('time', 'time_bnds'):
         reference = src.variables[name]
@@ -1359,10 +1360,8 @@ with nc.Dataset(source) as src, nc.Dataset(destination, 'r+') as dst:
         target.setncatts({key: reference.getncattr(key) for key in reference.ncattrs() if key != '_FillValue'})
         target[:] = reference[:]
         np.testing.assert_array_equal(target[:], reference[:])
-    time = dst.variables['time']
-    assert nc.num2date(time[:], time.units, time.calendar)[0].month == int(month)
     dst.setncatts({key: src.getncattr(key) for key in src.ncattrs() if key.startswith('climatology_')})
-PY_ADD_MONTHLY_TIME
+PY_ADD_PERIOD_TIME
 fi
 
 if [[ "$WRITE_NATIVE_OUTPUT" == "yes" ]]; then

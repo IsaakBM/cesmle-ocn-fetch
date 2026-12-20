@@ -8,7 +8,6 @@ import tempfile
 import warnings
 
 import numpy as np
-from osgeo import gdal
 import pandas as pd
 import xarray as xr
 
@@ -22,7 +21,6 @@ DIMS = ("time", "depth", "lat", "lon")
 WINDOW = "2090-2100"
 SCENARIO = "ssp585"
 FLAG = "o2_fractional_applied"
-gdal.UseExceptions()
 
 
 def worker(path, log, **options):
@@ -54,6 +52,9 @@ def save(path, name, units, data, depth, lat, lon, date):
 
 
 def baseline(folder, depths, fine):
+    from osgeo import gdal
+    gdal.UseExceptions()
+
     template = folder / "grid.nc"
     subprocess.run(["cdo", "-s", "-f", "nc4", f"const,0,{fine}", template], check=True)
     with xr.open_dataset(template) as ds:
@@ -86,10 +87,17 @@ def member(root, model, frame, fine, coarse):
         unit, = fields[role+"_unit"].unique()
         array = fields[role].to_numpy().reshape(len(depths), len(lat), len(lon))
         save(work/f"{role}.nc", "o2", unit, array, depths, lat, lon, date)
+    products = downscale(root, model, fine, coarse, "remapbil")
+    check_member(root, work, products, model)
+
+
+def downscale(root, model, fine, coarse, delta_method):
+    """Run the existing workers on paired climatologies staged under root."""
+    work = root/model
     common = dict(BASELINE_TAG="2006-2014", FUTURE_TAG=WINDOW, OUT_PREFIX=model+"_o2")
     worker(CORE/"delta_from_climatologies.slurm.sh", work/"delta.log", **common,
            BASELINE_FILE=work/"historical.nc", FUTURE_FILE=work/"future.nc",
-           OUT_DIR=work/"delta", REGRID_DELTA="yes", GRIDFILE=coarse, METHOD="remapbil",
+           OUT_DIR=work/"delta", REGRID_DELTA="yes", GRIDFILE=coarse, METHOD=delta_method,
            REGRID_OUT_DIR=work/"quarter", REGRID_SUFFIX="grid_0p25")
     delta, = (work/"quarter").glob("*.nc")
     products = root/"products/future"/model/"member"/SCENARIO/"o2"/WINDOW
@@ -102,7 +110,7 @@ def member(root, model, frame, fine, coarse):
            REGRID_OUTPUT="yes", REGRID_GRIDFILE=coarse, REGRID_METHOD="remapdis",
            REGRID_OUT_DIR=products/"0p25", REGRID_SUFFIX="grid_0p25",
            OUTPUT_TIME_START="2090-01-01", OUTPUT_TIME_END="2100-12-31")
-    check_member(root, work, products, model)
+    return products
 
 
 def check_member(root, work, products, model):
@@ -170,6 +178,9 @@ def ensemble(root, resolution):
 
 def export(root):
     """Use production exporters, then verify every decoded pixel against NetCDF."""
+    from osgeo import gdal
+    gdal.UseExceptions()
+
     (root/"tiles/layers").mkdir(parents=True)
     worker(TOOLS/"split_ocean_downscaling_products_by_depth.sh", root/"depths.log",
            IN_ROOT=root/"products", OUT_ROOT=root/"depths", SLURM_CPUS_PER_TASK=2)

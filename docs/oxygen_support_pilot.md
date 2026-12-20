@@ -48,7 +48,7 @@ Keep the existing shallow method. The [hindcast runner](../scripts/runners/ipcc_
 The branch now excludes unsupported changes in the ordinary oxygen worker, independent of the diagnostic option. Unsupported oxygen and its fractional flag remain missing before remapping. Coarse cells also need a supported native centre. The ensemble builder checks the `oxygen_ensemble_support=exclude_missing_change` attribute on each member and on any cached output it would reuse. Display a single contributing model as a single projection. Use the wet mask alongside the count.
 
 1. After seasonal work clears, repeat the [regional comparison](oxygen_regional_validation.md#optional-comparison-of-model-coverage) with the integrated worker and the same inputs. Verify the table above, donor depths, unchanged retained fine-grid values, zero fallback count, and independent mean, sample SD and count at both resolutions. Check the IPSL mask differences and any effect of the regional boundary. These counts apply only to this tile.
-2. Before scaling up, stage one scenario and window in a separate output tree. Check model membership, memory, storage and elapsed time at full size. Verify period labels and bounds separately for monthly and seasonal ensembles. The current ensemble builder stamps whole-window bounds and the annual comparison does not validate these period products.
+2. Before scaling up, stage one scenario and window in a separate output tree. Check model membership, memory, storage and elapsed time at full size. Repeat the period checks below on the staged monthly and seasonal ensembles. The regional comparison covers whole-window products only.
 3. Regenerate oxygen deltas with paired historical fields from the source climatologies. Rebuild all five oxygen members, mean, sample SD, count and dependent exports at both resolutions. Keep the hindcast and unrelated variables unchanged. Never mix older oxygen products with corrected members.
 
 ## Local checks of the integrated worker
@@ -56,6 +56,14 @@ The branch now excludes unsupported changes in the ordinary oxygen worker, indep
 The offline regional tests cover zero, one, two and five contributing models on both grids. The one-model case uses a historical concentration and a change that are both zero. The result must still count. The two-model case checks the mean and sample SD against known values. Tests also check rejection of unmarked members and cached ensembles.
 
 Across the cached Peru and Ecuador checks, 16 projection and ensemble files and 10 historical test files matched the earlier supported values, fractional flags and masks exactly. The export checks decoded 64 rasters from the model sample and another 64 from a synthetic case with missing projections. These tests cover the integrated worker locally. The GRIT run below tested the earlier separate filtering step.
+
+## Monthly and seasonal ensembles
+
+Set `CLIMATOLOGY_MODE=monthly` or `CLIMATOLOGY_MODE=seasonal` consistently for future organization and ensemble building. For an oxygen-only run, restrict the runners to `ORGANIZE_SCOPES=future` and `VARS=o2`. The organizer preserves the mode directory under each curated resolution. The builder processes the 12 months or four seasons sequentially per resolution. Each mean, sample SD and count file includes a tag such as `_month_02_` or `_season_DJF_`. The default `whole` mode keeps the original paths and filenames.
+
+The builder verifies the period, contributing timestep count, midpoint and bounds on each member and cached statistic, even when the optional whole-window year check is disabled. For 2090–2100, DJF spans 2089-12-01 through 2100-02-28. Seasonal members must also agree on weighting and season count. The builder takes the time coordinate and bounds from the validated first member. Use a fresh output tree for validation. A cache skip checks metadata and does not detect changed scientific values.
+
+Run `python3 -B scripts/tools/test_ensemble_climatology.py` locally with Bash 5, CDO, NumPy, xarray and netCDF4. The synthetic checks cover both resolutions, all 16 periods and whole-window output, including missing values, invalid period combinations and cache reuse.
 
 ## Original regional pilot run
 

@@ -20,6 +20,11 @@ MEMORY="${MEMORY:-128G}"
 WALLTIME="${WALLTIME:-1-00:00:00}"
 EXCLUDE_NODES="${EXCLUDE_NODES:-${SBATCH_EXCLUDE:-}}"
 
+CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
+case "$CLIMATOLOGY_MODE" in
+  whole|monthly|seasonal) ;;
+  *) echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
+esac
 PRODUCT_ROOT="${PRODUCT_ROOT:-/home/SB5/ocean_downscaling_products}"
 SCENARIOS="${SCENARIOS:-ssp126 ssp245 ssp585}"
 VARS="${VARS:-thetao so ph o2 chl uo vo zooc zos mlotst siconc}"
@@ -51,6 +56,7 @@ read -r -a WINDOW_LIST <<< "${WINDOWS}"
 read -r -a RESOLUTION_LIST <<< "${RESOLUTIONS}"
 
 echo "Submitting curated ocean downscaling ensemble jobs:"
+echo "CLIMATOLOGY MODE: ${CLIMATOLOGY_MODE}"
 echo "PRODUCT ROOT   : ${PRODUCT_ROOT}"
 echo "SCENARIOS      : ${SCENARIO_LIST[*]}"
 echo "VARS           : ${VAR_LIST[*]}"
@@ -71,6 +77,9 @@ for scenario in "${SCENARIO_LIST[@]}"; do
     for window in "${WINDOW_LIST[@]}"; do
       for resolution in "${RESOLUTION_LIST[@]}"; do
         job_tag="$(printf '%s_%s_%s_%s' "${scenario}" "${var}" "${window}" "${resolution}" | tr -cd '[:alnum:]_')"
+        if [[ "$CLIMATOLOGY_MODE" != whole ]]; then
+          job_tag="${job_tag}_${CLIMATOLOGY_MODE}"
+        fi
         sbatch_args=()
         if [[ -n "${EXCLUDE_NODES}" ]]; then
           sbatch_args+=(--exclude="${EXCLUDE_NODES}")
@@ -87,7 +96,7 @@ for scenario in "${SCENARIO_LIST[@]}"; do
             "${sbatch_args[@]}" \
             --output="${LOG_DIR}/ensemble_${job_tag}_%j.out" \
             --error="${LOG_DIR}/ensemble_${job_tag}_%j.err" \
-            --export=ALL,PRODUCT_ROOT="${PRODUCT_ROOT}",SCENARIO="${scenario}",VAR="${var}",WINDOW="${window}",RESOLUTION="${resolution}",MODELS="${MODELS}",EXCLUDE_MODELS="${EXCLUDE_MODELS}",EXCLUDE_ENSEMBLE_MODELS_BY_VARIABLE="${EXCLUDE_ENSEMBLE_MODELS_BY_VARIABLE}",MIN_MODELS="${MIN_MODELS}",OVERWRITE="${OVERWRITE}",FILE_INCLUDE_REGEX="${FILE_INCLUDE_REGEX}",VALIDATE_INPUT_TIME="${VALIDATE_INPUT_TIME}" \
+            --export=ALL,CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE}",PRODUCT_ROOT="${PRODUCT_ROOT}",SCENARIO="${scenario}",VAR="${var}",WINDOW="${window}",RESOLUTION="${resolution}",MODELS="${MODELS}",EXCLUDE_MODELS="${EXCLUDE_MODELS}",EXCLUDE_ENSEMBLE_MODELS_BY_VARIABLE="${EXCLUDE_ENSEMBLE_MODELS_BY_VARIABLE}",MIN_MODELS="${MIN_MODELS}",OVERWRITE="${OVERWRITE}",FILE_INCLUDE_REGEX="${FILE_INCLUDE_REGEX}",VALIDATE_INPUT_TIME="${VALIDATE_INPUT_TIME}" \
             "${TOOL_SCRIPT}"
         )
         echo "  submitted SCENARIO=${scenario} VAR=${var} WINDOW=${window} RESOLUTION=${resolution} as jobid=${jid}"

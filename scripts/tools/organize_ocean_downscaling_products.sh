@@ -24,6 +24,12 @@ else
 fi
 REALIZATION="${REALIZATION:-auto}"
 SCENARIO="${SCENARIO:-auto}"
+CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
+case "$CLIMATOLOGY_MODE" in
+  whole) period_dir="" ;;
+  monthly|seasonal) period_dir="/$CLIMATOLOGY_MODE" ;;
+  *) echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
+esac
 ORGANIZE_SCOPE="${ORGANIZE_SCOPE:-all}"
 VAR="${VAR:-}"
 WINDOW="${WINDOW:-}"
@@ -177,8 +183,8 @@ copy_future_products() {
     local dest_base="${FUTURE_DIR}/${model}/${realization}/${scenario}/${var}/${window}"
 
     for resolution in ${resolutions}; do
-      src_dir="${root}/${resolution}/${window}"
-      copy_all_from_dir_parallel "${src_dir}" "${dest_base}/${resolution}" "future-${model}-${realization}-${scenario}-${var}-${window}-${resolution}"
+      src_dir="${root}/${resolution}/${window}${period_dir}"
+      copy_all_from_dir_parallel "${src_dir}" "${dest_base}/${resolution}${period_dir}" "future-${model}-${realization}-${scenario}-${var}-${window}-${resolution}"
     done
     copied=$((copied + 1))
   done < <(find_downscaled_var_roots "${var}")
@@ -189,7 +195,7 @@ copy_future_products() {
 
   local legacy_root="${CESM_LEGACY_DOWNSCALED_ROOT}/${var}"
   local legacy_window="${legacy_root}/${window}"
-  if ! contains_word "legacy_downscaled_rcp85" "${EXCLUDE_FUTURE_MODEL_LIST[@]}" && [[ -d "${legacy_window}" ]] && { [[ "${MODELS}" == "auto" ]] || contains_word "legacy_downscaled_rcp85" "${MODEL_LIST[@]}"; }; then
+  if [[ -z "$period_dir" ]] && ! contains_word "legacy_downscaled_rcp85" "${EXCLUDE_FUTURE_MODEL_LIST[@]}" && [[ -d "${legacy_window}" ]] && { [[ "${MODELS}" == "auto" ]] || contains_word "legacy_downscaled_rcp85" "${MODEL_LIST[@]}"; }; then
     copy_all_from_dir_parallel "${legacy_window}" "${FUTURE_DIR}/legacy_downscaled_rcp85/legacy_member/rcp85/${var}/${window}/native" "future-legacy-${var}-${window}"
     return 0
   fi

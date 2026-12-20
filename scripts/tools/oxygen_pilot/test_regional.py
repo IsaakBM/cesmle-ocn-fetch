@@ -69,6 +69,37 @@ class RegionalTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.check_separation(active, unsafe, "43")
 
+    def test_support_pilot(self):
+        import netCDF4 as nc
+        with tempfile.TemporaryDirectory() as tmp:
+            root, sb5 = Path(tmp)/"run", Path(tmp)/"data"
+            root.mkdir()
+            fixture(sb5)
+            for relative, path, name, window, rate in r.sources(sb5):
+                with nc.Dataset(path, "r+") as ds:
+                    a = ds[name]
+                    if rate == 1:
+                        a[:, 0] = np.ma.masked
+                        # Only CNRM supports level 2, with a genuine zero change.
+                        a[:, 2] = .1 if relative.startswith("CNRM") else np.ma.masked
+                    else:
+                        a[:, 0] = a[:, 1]
+                        a[:, 3] = a[:, 1]
+            r.run(sb5, root, REGION, 4, support_pilot=True)
+            for res in ("0p05", "0p25"):
+                with (root/f"comparison-{res}.csv").open() as f:
+                    rows = list(csv.DictReader(f))
+                for row, n in zip(rows, (5, 5, 1, 0)):
+                    self.assertGreater(int(row["wet"]), 0)
+                    self.assertEqual(row["wet"], row[f"n{n}"])
+            with (root/"donors.csv").open() as f:
+                rows = list(csv.DictReader(f))
+            for row in rows[::4]:
+                self.assertEqual(int(row["vertical"])+int(row["propagated"]), int(row["wet"]))
+                self.assertEqual(int(row["native_paired"]), 0)
+                self.assertEqual(int(row["direct"]), 0)
+                self.assertEqual(float(row["donor_median"]), 55.)
+
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)/"output"

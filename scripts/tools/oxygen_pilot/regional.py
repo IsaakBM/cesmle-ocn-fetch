@@ -245,7 +245,7 @@ def validate(root, model, products, coarse, rows):
     return counts
 
 
-def run(sb5, root, region=REGION, levels=50):
+def run(sb5, root, region=REGION, levels=50, *, support_pilot=False):
     start = time.monotonic()
     inputs = inventory(sb5, region, levels)
     (root/"inputs.json").write_text(json.dumps(inputs, indent=2))
@@ -254,16 +254,24 @@ def run(sb5, root, region=REGION, levels=50):
     report = dict(region=region, levels=levels, scenario=SCENARIO, window=WINDOW,
                   job=os.getenv("SLURM_JOB_ID"), revision=command("git", "-C", str(ROOT), "rev-parse", "HEAD"),
                   models={}, staging_seconds=time.monotonic()-start)
-    rows = []
+    rows, source_rows = [], []
+    if support_pilot:
+        import support
+        report["ensemble_policy"] = "exclude unreachable changes at all depths"
     for model in MODELS:
         t0 = time.monotonic()
         print("Starting", model, flush=True)
         products = downscale(root, model, fine, coarse, "remapdis")
         counts = validate(root, model, products, coarse, rows)
+        if support_pilot:
+            support.filter_member(root, model, coarse, counts, source_rows)
+            support.write_csv(root/"donors.csv", source_rows)
         report["models"][model] = dict(seconds=time.monotonic()-t0, padded_counts=counts)
         print(model, counts, flush=True)
     for resolution in ("0p05", "0p25"):
         ensemble(root, resolution)
+        if support_pilot:
+            support.compare(root, resolution, 20 if resolution == "0p05" else 4)
     require(inputs == inventory(sb5, region, levels), "Source metadata changed during run")
     with (root/"by_depth.csv").open("w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=list(rows[0]))
@@ -281,6 +289,8 @@ def run(sb5, root, region=REGION, levels=50):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--execute", action="store_true", help="requires a separate Slurm job")
+    parser.add_argument("--support-pilot", action="store_true",
+                        help="exclude unsupported changes and audit shallow donors")
     args = parser.parse_args()
     if not args.execute:
         print(json.dumps(inventory(SB5, REGION), indent=2))
@@ -300,7 +310,7 @@ def main():
         os.environ["TMPDIR"] = tmp
         print("Local scratch", root, "private results", out, flush=True)
         try:
-            run(SB5, root)
+            run(SB5, root, support_pilot=args.support_pilot)
         finally:
             for src in root.rglob("*"):
                 if src.is_file() and src.suffix in {".log", ".json", ".csv", ".txt"}:

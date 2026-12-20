@@ -1025,6 +1025,7 @@ filled_top_anomaly_count = 0
 baseline_domain_extension_count = 0
 baseline_fill_count = 0
 da_base_filled = da_base
+trace_sources = oxygen and write_filled_anom and coastal_fill
 if coastal_fill:
     trans_base = da_base.transpose(*other_dims, *xy_dims)
     trans_anom = da_anom_aligned.transpose(*other_dims, *xy_dims)
@@ -1041,6 +1042,10 @@ if coastal_fill:
         history_arr = np.array(da_history.transpose(*other_dims, *xy_dims).values,
                                dtype=float, copy=True)
         flat_history = history_arr.reshape(flat_anom.shape)
+    if trace_sources:
+        # Diagnostic only. Negative codes identify non-vertical paths.
+        origin = np.full(anom_arr.shape, -3, dtype=np.int16)
+        flat_origin = origin.reshape(flat_anom.shape)
     flat_mask = (
         mask_arr.reshape((-1,) + mask_arr.shape[-2:])
         if mask_arr is not None
@@ -1082,6 +1087,8 @@ if coastal_fill:
                 filled_slice, added = fill_slice_distance_weighted(
                     field[idx], wet_mask, fill_geometry, coastal_fill_min_donors
                 )
+            if trace_sources and field is flat_anom:
+                flat_origin[idx][~np.isfinite(field[idx]) & np.isfinite(filled_slice)] = -4
             field[idx] = filled_slice
         coastal_fill_count += added
 
@@ -1095,6 +1102,8 @@ if coastal_fill:
             if oxygen:
                 top_h = np.moveaxis(history_arr, zaxis, 0).reshape(moved_shape[0], -1)
             flat_anom_top = moved.reshape(moved_shape[0], -1)
+            if trace_sources:
+                top_origin = np.moveaxis(origin, zaxis, 0).reshape(flat_anom_top.shape)
 
             first_valid_indices = np.full(flat_anom_top.shape[1], -1, dtype=int)
             donor_values = np.full(flat_anom_top.shape[1], np.nan, dtype=float)
@@ -1115,9 +1124,13 @@ if coastal_fill:
                     flat_anom_top[level_idx, fill_mask] = donor_values[fill_mask]
                     if oxygen:
                         top_h[level_idx, fill_mask] = top_h[first_valid_indices[fill_mask], fill_mask]
+                    if trace_sources:
+                        top_origin[level_idx, fill_mask] = first_valid_indices[fill_mask]
                     filled_top_anomaly_count += int(fill_mask.sum())
 
             anom_arr[...] = np.moveaxis(flat_anom_top.reshape(moved_shape), 0, zaxis)
+            if trace_sources:
+                origin[...] = np.moveaxis(top_origin.reshape(moved_shape), 0, zaxis)
             if oxygen:
                 history_arr[...] = np.moveaxis(top_h.reshape(moved_shape), 0, zaxis)
 
@@ -1134,6 +1147,8 @@ if coastal_fill:
                 flat_anom[idx],
                 wet_mask,
             )
+            if trace_sources:
+                flat_origin[idx][~np.isfinite(flat_anom[idx]) & np.isfinite(completed_slice)] = -2
             flat_anom[idx] = completed_slice
             if oxygen:
                 flat_history[idx] = fill_slice_require_complete(flat_history[idx], wet_mask)[0]
@@ -1142,9 +1157,11 @@ if coastal_fill:
             if forced_remaining > 0:
                 fallback_mask = wet_mask & ~np.isfinite(flat_anom[idx])
                 fallback_count = int(fallback_mask.sum())
+                if trace_sources:
+                    flat_origin[idx][fallback_mask] = -1
                 flat_anom[idx][fallback_mask] = coastal_fill_complete_fallback_value
                 if oxygen:
-                    # No donor anywhere in the layer. D=0 leaves B unchanged.
+                    # No reachable donor. D=0 leaves B unchanged.
                     flat_history[idx][fallback_mask] = 0
                 coastal_force_fallback_count += fallback_count
                 completed_remaining = int((wet_mask & ~np.isfinite(flat_anom[idx])).sum())
@@ -1397,6 +1414,12 @@ if write_filled_anom:
         ds_filled[filled_name] = (da_base.dims, da_anom_filled.values, da_anom.attrs.copy())
     else:
         ds_filled[filled_name] = da_anom_filled.rename(filled_name)
+    if trace_sources:
+        codes = xr.DataArray(origin, dims=trans_anom.dims).transpose(*da_base.dims)
+        ds_filled["o2_change_source"] = (da_base.dims, codes.values, {
+            "long_name": "Change source before final output top fill",
+            "comment": "0-based donor level or -1 unsupported, -2 propagated, -3 original or dry, -4 local coastal fill",
+        })
     ds_filled.to_netcdf(filled_anom_file, format="NETCDF4")
 
 ds_base.close()

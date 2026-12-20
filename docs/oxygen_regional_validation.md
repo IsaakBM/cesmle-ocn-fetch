@@ -36,3 +36,25 @@ Each run uses a private temporary directory on the local disk under `/tmp`. The 
 | `products/future/` | Corrected members and ensemble mean, sample SD and valid count at both resolutions. Outputs include the buffer. |
 
 Inspect IPSL mask differences, unexpected zeros, unfilled cells and the depth of shallow donors. A no-change fallback means the worker lacked a donor. Investigate any such occurrence before considering a wider run. The test verifies the native model change and shared mask, fractional transfer, flag coverage, dates, coarse-grid coverage, and ensemble statistics against independent calculations. It does not measure agreement with observations or establish global memory requirements.
+
+## Optional comparison of model coverage
+
+The job script accepts `--support-pilot` as a script argument. This option runs the same five members and saves separate source maps in `products/support/`. The model files in this private run exclude a value only when the worker could find no change to apply. The pilot retains genuine zero changes. It also retains values supplied by the existing coastal and vertical fills. It uses the same rule at every depth. This is an experiment on a regional tile. A missing donor on this tile may be available in a larger domain.
+
+The worker first validates the original member. Consequently `by_depth.csv`, the padded fallback counts and `review_fallback` in `summary.json` describe the control **before exclusion**. The control NetCDF copies stay on scratch. The saved future members and ensembles reflect the exclusion. Each comparison file includes only the evaluation area without the buffer.
+
+| Diagnostic | Meaning |
+|---|---|
+| `donors.csv` | Counts by model and target depth on the fine grid. Native paired counts refer to the 1° inputs already interpolated to target depths. Vertical donor depths refer to the target grid. |
+| `products/support/*.nc` | On the padded fine grid, −1 marks an unsupported change, −2 a propagated fill, −3 a change present before the fill stage and −4 an ordinary coastal fill. Nonnegative values are zero-based indices of the donor depth. Land is masked. |
+| `comparison-0p05.csv`, `comparison-0p25.csv` | Per-depth wet cells, excluded member values, cells losing one or more members, and counts by remaining coverage from zero to five. Differences in mean and sample SD use cells losing members where the corresponding statistic is defined both times. |
+
+The pilot masks unsupported changes before the final distance-weighted remap. A coarse cell also needs a supported fine-grid centre. The ensemble worker is checked against independent NumPy calculations at both resolutions. Counts include zero over wet cells with no remaining change. The mean needs one member and the sample SD needs two.
+
+To generate the offline review with Python and pandas, copy `COMPLETE`, `donors.csv` and both comparison files from the same successful run into a private directory. This command writes `review.html` there.
+
+```sh
+python3 scripts/tools/oxygen_pilot/support_report.py /path/to/validation-directory
+```
+
+See the [regional coverage and shallow layer review](oxygen_support_pilot.md) for the findings.

@@ -78,7 +78,12 @@ class HistoryTests(unittest.TestCase):
                             check = candidates(b, h, f, f-h)
                             self.assertAlmostEqual(check["floored"], a[17+i, j])
                             self.assertAlmostEqual(check["limited"], a[22+i, j])
-                    for name, prediction in zip(METHODS, [a[0], a[17:22].mean(0), a[22:].mean(0)]):
+                    predictions = [a[0], a[17:22].mean(0), a[22:].mean(0)]
+                    if key+"_negative_only" in out:
+                        new = out[key+"_negative_only"][:, valid]
+                        np.testing.assert_array_equal(new, np.where(a[12:17] < 0, a[22:27], a[12:17]))
+                        predictions.append(new.mean(0))
+                    for name, prediction in zip(METHODS, predictions):
                         score = scores[split, token, name]
                         self.assertEqual(int(score["n"]), len(prediction))
                         self.assertAlmostEqual(float(score["mae"]), np.mean(abs(prediction-a[6])))

@@ -8,7 +8,7 @@ import numpy as np
 
 from compare import MODELS, candidates, write
 
-METHODS = ["unchanged", "floor", "limited"]
+METHODS = ["unchanged", "floor", "limited", "negative_only"]
 SOURCES = ["Argo1", "Argo2", "M90", "M91", "GP16"]
 
 
@@ -76,7 +76,7 @@ def comparisons(root):
                                   unit=f'{point}_{row["k"]}_{row["date"][:7]}',
                                   baseline=b, affected=sum(r["below_zero"] for r in preds))
                     for name, pred in zip(MODELS, preds):
-                        for metric in ("raw", "floored", "limited"):
+                        for metric in ("raw", "floored", "limited", "negative_only"):
                             record[name+"_"+metric] = pred[metric]
                     yield record
 
@@ -107,8 +107,8 @@ def summary(rows, weighting="balanced"):
                     profiles=len({r["cast"] for r in relevant}),
                     observed=target.mean())
         errors = {}
-        for method, v in zip(METHODS, (baseline, floor, limited)):
-
+        negative_only = np.where(neg, limited, floor)
+        for method, v in zip(METHODS, (baseline, floor, limited, negative_only)):
             pred = v[mask] if mask.ndim == 2 else v.mean(axis=1)[mask]
             errors[method] = abs(pred-target)
             line[method+"_mae"] = errors[method].mean()
@@ -118,6 +118,9 @@ def summary(rows, weighting="balanced"):
                 line[method+"_sd"] = v[mask].std(axis=1, ddof=1).mean()
         line["limited_closer"] = int((errors["limited"] < errors["floor"]).sum())
         line["floor_closer"] = int((errors["limited"] > errors["floor"]).sum())
+        for other in ("floor", "limited"):
+            line["negative_only_beats_"+other] = int((errors["negative_only"] < errors[other]).sum())
+            line["negative_only_loses_to_"+other] = int((errors["negative_only"] > errors[other]).sum())
         yield line
 
 

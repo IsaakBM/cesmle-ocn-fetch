@@ -39,6 +39,7 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(score["all"]["n"], 1)
         self.assertAlmostEqual(score["negative_members"]["limited_mae"], 1)
         self.assertAlmostEqual(score["affected"]["floor_mae"], .2)
+        self.assertAlmostEqual(score["affected"]["negative_only_mae"], .6)
         self.assertEqual(list(summary(rows, "profiles"))[0]["n"], 2)
 
     @unittest.skipUnless(os.getenv("O2_OBS"), "requires local observation matches")
@@ -70,7 +71,13 @@ class ObservationTests(unittest.TestCase):
         values = np.stack([x for x, group in grouped.values()])
         obs = np.array([np.mean(group) for x, group in grouped.values()])
         negative = values[:, 12:17] < 0
-        for method, v in [("floor", values[:, 17:22]), ("limited", values[:, 22:])]:
+        treatments = [("floor", values[:, 17:22]), ("limited", values[:, 22:27])]
+        if "negative_only_mae" in scores["all"]:
+            b, h, f = values[:, :1], values[:, 1:6], values[:, 7:12]
+            predicted = b + (f-h)
+            np.divide(b*f, h, out=predicted, where=negative)
+            treatments.append(("negative_only", predicted))
+        for method, v in treatments:
             err = np.abs(v.mean(1)-obs)
             for label, errors in [("all", err), ("affected", err[negative.any(1)]),
                                   ("negative_members", np.abs(v-obs[:, None])[negative])]:

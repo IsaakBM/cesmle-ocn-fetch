@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 import sys
 
-from validate_history import METHODS, SLICES, SPLITS
+from validate_history import SLICES, SPLITS
+
+# Keep the original two-treatment report reproducible on both archive versions.
+METHODS = ("unchanged", "floor", "limited")
 
 
 def compact(root):
@@ -32,7 +35,7 @@ def compact(root):
                 tables.setdefault(panel, {})[row["method"]] = [
                     int(row["n"]), *[round(float(row[k]), 5) if row[k] else None
                                      for k in ("mae", "bias", "rmse", "mean_sd")]]
-            details = {r["method"]: r for r in filter(take, diagnostics)}
+            details = {r["method"]: r for r in filter(take, diagnostics) if r["method"] in METHODS}
             if set(details) != set(METHODS):
                 raise ValueError("Incomplete diagnostics")
             scores[split+"_"+token] = dict(tables=tables, details=details,

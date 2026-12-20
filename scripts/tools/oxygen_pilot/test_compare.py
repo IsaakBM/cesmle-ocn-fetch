@@ -40,6 +40,30 @@ class OxygenTests(unittest.TestCase):
         self.assertEqual(candidates(2, 0, 2, 2)["limited"], 4)
         self.assertEqual(candidates(0, 10, 0, -10)["limited"], 0)
 
+    def test_negative_only_boundary(self):
+        # Same model and baseline. The cutoff itself must remain exactly zero.
+        for change in (-2.01, -2.0, -1.99, 0., 3.):
+            r = candidates(2., 10., 10.+change, change)
+            expected = 2.*(10.+change)/10. if change < -2. else 2.+change
+            self.assertAlmostEqual(r["negative_only"], expected)
+            self.assertEqual(r["below_zero"], change < -2.)
+        self.assertEqual(candidates(2, 0, 1, 1)["negative_only"], 3)
+        self.assertEqual(candidates(2, 3, 0, -3)["negative_only"], 0)
+        self.assertNotIn("negative_only", candidates(0, 1, -1, -2))
+
+    def test_cutoff_pairs(self):
+        from three_way import boundaries
+
+        def point(lon, change):
+            return dict(model="sample", slice="annual", lat=-10, lon=lon, depth_m=318,
+                        **candidates(2., 10., 10.+change, change))
+
+        rows = [point(-94, -1.99), point(-93, -2.01), point(-91, -1.)]
+        crossing, = boundaries(rows)
+        self.assertEqual(crossing["negative_only_reversed"], 1)
+        self.assertEqual(crossing["limited_reversed"], 0)
+        self.assertEqual(crossing["floored_reversed"], 0)
+
     def test_invalid_and_sparse(self):
         invalid = candidates(math.nan, 3, 1, -2)
         self.assertEqual(invalid["status"], "missing")
@@ -66,6 +90,10 @@ class OxygenTests(unittest.TestCase):
             cells = list(csv.DictReader(stream))
         self.assertEqual((len(rows), len(results), len(cells)), (15360, 15360, 3072))
 
+        names = ["raw", "floored", "limited"]
+        if "negative_only" in results[0]:
+            names.append("negative_only")
+
         def key(row):
             return row["slice"], float(row["depth_m"]), int(row["lat"]), int(row["lon"])
 
@@ -81,14 +109,17 @@ class OxygenTests(unittest.TestCase):
                 continue
             raw = b + f - h
             values = [raw, max(0., raw), b * f / h if f < h and b < h else raw]
-            np.testing.assert_allclose([float(r[k]) for k in ("raw", "floored", "limited")],
+            if "negative_only" in names:
+                values.append(b*f/h if raw < 0 else raw)
+                self.assertEqual(r["negative_only"], r["limited"] if float(r["raw"]) < 0 else r["raw"])
+            np.testing.assert_allclose([float(r[k]) for k in names],
                                        values, atol=2e-6, rtol=0)
             methods.setdefault(key(r), []).append(values)
             controls[key(r), r["model"]] = values[0]
         for cell in cells:
             values = methods.get(key(cell), [])
             self.assertEqual(len(values), int(cell["n"]))
-            for i, name in enumerate(("raw", "floored", "limited")):
+            for i, name in enumerate(names):
                 if values:
                     v = np.array(values)[:, i]
                     self.assertAlmostEqual(float(cell[name + "_mean"]), v.mean(), delta=2e-6)

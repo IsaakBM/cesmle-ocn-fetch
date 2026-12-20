@@ -1,4 +1,4 @@
-"""Compare two oxygen transfers against temporally held-out hindcast samples."""
+"""Compare three oxygen transfers against temporally held-out hindcast samples."""
 from pathlib import Path
 import sys
 
@@ -10,7 +10,7 @@ SEASONS = {"DJF": (0, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 
 SLICES = {"annual": tuple(range(1, 13)), **SEASONS,
           **{f"month_{i:02d}": (i,) for i in range(1, 13)}}
 SPLITS = {"primary": (2006, 2011, 4), "early": (2006, 2009, 3), "late": (2009, 2012, 3)}
-METHODS = ("unchanged", "floor", "limited")
+METHODS = ("unchanged", "floor", "limited", "negative_only")
 
 
 def load(path):
@@ -88,10 +88,13 @@ def evaluate(data, split, token, results, members, diagnostics, arrays):
     if not valid.any() or np.any(limited[:, valid] < 0):
         raise ValueError(f"Invalid panel for {split} {token}")
     negative = raw < 0
+    # A negative sum implies a decline and B < H for valid nonnegative inputs.
+    negative_only = np.where(negative, limited, raw)
     header = dict(split=split, period=token)
     key = f"{split}_{token}"
     arrays[key] = np.concatenate([early, late, raw, floor, limited])
     arrays[key+"_valid"] = valid
+    arrays[key+"_negative_only"] = negative_only
     panels = {"all": valid, "any_negative": valid & negative.any(axis=0),
               "changed_positive_only": valid & fraction.any(axis=0) & ~negative.any(axis=0),
               "baseline_lt20": valid & (b < 20), "baseline_20_50": valid & (b >= 20) & (b < 50),
@@ -101,7 +104,7 @@ def evaluate(data, split, token, results, members, diagnostics, arrays):
             panels[f"{depth:.3f}m"] = valid & (np.arange(len(data["depth"]))[:, None, None] == k)
         for k, lat in enumerate(data["lat"]):
             panels[f"lat_{lat}"] = valid & (np.arange(len(data["lat"]))[None, :, None] == k)
-    for method, values in zip(METHODS, [None, floor, limited]):
+    for method, values in zip(METHODS, [None, floor, limited, negative_only]):
         est = b if values is None else values.mean(axis=0)
         sd = None if values is None else values.std(axis=0, ddof=1)
         for panel, mask in panels.items():
@@ -129,7 +132,7 @@ def evaluate(data, split, token, results, members, diagnostics, arrays):
                 continue
             row = dict(**header, model=model, panel=label, n=int(mask.sum()),
                        n_target_zero=int((target[mask] == 0).sum()))
-            for method, values in zip(METHODS, (b, floor[i], limited[i])):
+            for method, values in zip(METHODS, (b, floor[i], limited[i], negative_only[i])):
                 row[method+"_ae_sum"] = np.abs((values-target)[mask]).sum()
                 row[method+"_zeros"] = int((values[mask] == 0).sum())
             members.append(row)

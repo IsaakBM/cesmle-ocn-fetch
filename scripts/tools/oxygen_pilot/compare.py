@@ -22,7 +22,7 @@ def factor(unit):
 
 
 def candidates(b, h, f, d):
-    """Arguments in mmol/m³. Require paired unfilled inputs for both methods."""
+    """Arguments in mmol/m³. Require paired unfilled inputs for all methods."""
     if not all(map(math.isfinite, (b, h, f, d))):
         return {"status": "missing"}
     if min(b, h, f) < 0:
@@ -35,6 +35,7 @@ def candidates(b, h, f, d):
     if limited < 0:
         raise ValueError("Negative result after decline limit. Check source precision.")
     return dict(status="ok", raw=raw, floored=max(0., raw), limited=limited,
+                negative_only=limited if raw < 0 else raw,
                 below_zero=int(raw < 0), used_fraction=int(limit),
                 changed_nonnegative=int(limit and raw >= 0))
 
@@ -54,7 +55,7 @@ def ensemble(key, rows):
     result["n"] = len(valid)
     for field in ("below_zero", "used_fraction", "changed_nonnegative"):
         result[field] = sum(r[field] for r in valid)
-    for method in ("raw", "floored", "limited"):
+    for method in ("raw", "floored", "limited", "negative_only"):
         values = [r[method] for r in valid]
         result[method + "_mean"] = mean(values) if values else None
         result[method + "_sd"] = stdev(values) if len(values) > 1 else None
@@ -91,7 +92,7 @@ def summarize(label, rows, cells):
                  minimum=min((r["raw"] for r in valid), default=None),
                  changed_nonnegative=sum(r["changed_nonnegative"] for r in valid),
                  complete=sum(r["n"] == 5 for r in cells), affected=len(affected))
-    for method in ("floored", "limited"):
+    for method in ("floored", "limited", "negative_only"):
         for metric in ("mean", "sd"):
             field = method + "_" + metric
             stats[field] = mean(r[field] for r in affected) if affected else None

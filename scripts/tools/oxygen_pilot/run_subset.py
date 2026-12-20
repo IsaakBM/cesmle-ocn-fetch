@@ -27,6 +27,9 @@ def worker(path, log, **options):
     # Never inherit production paths, worker flags or scheduler settings.
     env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], VAR="o2",
                PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
+    for key in ("TMPDIR", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        if key in os.environ:
+            env[key] = os.environ[key]
     env.update({k: str(v) for k, v in options.items()})
     with log.open("w") as out:
         result = subprocess.run(["bash", str(path)], cwd=log.parent, env=env,

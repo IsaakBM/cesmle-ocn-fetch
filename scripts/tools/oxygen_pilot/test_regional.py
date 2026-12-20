@@ -50,22 +50,24 @@ class RegionalTest(unittest.TestCase):
     def test_array(self):
         rows = [f"{r.ARRAY}_{i}|pilot245|COMPLETED|0:0" for i in range(12)]
         good = "\n".join(rows)
-        self.assertTrue(r.completed(good))
+        own = f"43|o2-regional|RUNNING|{r.NODE}|"
+        r.check_separation(good, own, "43")
         for bad in ("", "\n".join(rows[1:]), good.replace("0:0", "1:0", 1),
                     good.replace("COMPLETED", "RUNNING", 1), good.replace("COMPLETED", "FAILED", 1),
                     good.replace("_11", "_[5-11%2]"), good.replace("_10", "_11")):
-            self.assertFalse(r.completed(bad))
+            with self.assertRaises(ValueError):
+                r.check_separation(bad, own, "43")
         with mock.patch.dict(r.os.environ, {}, clear=True), self.assertRaises(ValueError):
             r.check_allocation()
-        with mock.patch.dict(r.os.environ, {"SLURM_JOB_ID": "43", "SLURM_SUBMIT_DIR": "/tmp"}):
-            for queue in ("43|o2-regional", "43|o2-regional\n44|seasonal"):
-                responses = ["codex/oxygen-correction-pilot", "", good, "user", queue]
-                with mock.patch.object(r, "command", side_effect=responses):
-                    if "seasonal" in queue:
-                        with self.assertRaises(ValueError):
-                            r.check_allocation()
-                    else:
-                        r.check_allocation()
+        active = good.replace("COMPLETED", "RUNNING", 1).replace("COMPLETED", "PENDING", 1)
+        queue = (own + f"\n{r.ARRAY}_0|pilot245|RUNNING|hpc-07.grit.ucsb.edu|{r.NODE}"
+                 + f"\n{r.ARRAY}_1|pilot245|PENDING||hpc-01,{r.NODE}")
+        r.check_separation(active, queue, "43")
+        for unsafe in (queue.replace("hpc-07", "hpc-13"), queue.replace("hpc-13", "hpc-08", 1),
+                       queue.replace("hpc-01,"+r.NODE, "hpc-01"), queue+"\n44|seasonal|PENDING||",
+                       queue.replace("43|", "42|"), queue+"\n45|o2-regional|PENDING||"):
+            with self.assertRaises(ValueError):
+                r.check_separation(active, unsafe, "43")
 
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:

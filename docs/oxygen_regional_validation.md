@@ -19,13 +19,13 @@ python3 -B scripts/tools/oxygen_pilot/test_regional.py
 python3 -B scripts/tools/oxygen_pilot/regional.py
 ```
 
-The prepared [Slurm script](../scripts/tools/oxygen_pilot/regional.slurm.sh) is for a later manual launch from that checkout after seasonal processing finishes. No submission or dependency is scheduled. Recheck the live queue first. The worker also checks that all 12 tasks of SSP245 comparison array 1365180 completed with zero exit codes and that no matching seasonal or downscaling jobs remain queued or running. Missing accounting records stop execution. Review any replacement array explicitly before changing that check.
+The [Slurm script](../scripts/tools/oxygen_pilot/regional.slurm.sh) requests only hpc-13. Launch it from a private, clean branch checkout under the GRIT home directory. The worker checks the actual hostname and allocation, then compares accounting with the live queue. All 12 SSP245 comparison tasks in array 1365180 must have succeeded or still be running or pending with hpc-13 explicitly excluded. A missing task, a failed task, a conflicting downscaling job or inconsistent state stops execution before staging. Staging reads the shared files once per subset, so shared storage traffic can still overlap seasonal work.
 
 The initial resource request is two CPUs, 16 GiB RAM and eight hours for five sequential members. These are estimates. Allow 16 GiB free on the private filesystem. Use Python 3.10+ with netCDF4, xarray, NumPy and pandas, Bash, Git and CDO. NCO adds optional ensemble annotations. The regional test stops at NetCDF ensemble products.
 
 ## Reviewing a completed run
 
-Each run uses a fresh `cache/oxygen_regional_*` directory. The Slurm log prints its absolute path. A failed check leaves diagnostics there. A successful run produces the following files.
+Each run uses a private temporary directory on the local disk under `/tmp`. The worker saves diagnostics and successful NetCDF products under `validation-<job-id>` in the private checkout, then releases the temporary directory. The `COMPLETE` file confirms that all products were copied. The Slurm log records both locations. A successful run produces the following files.
 
 | File | Review |
 |---|---|

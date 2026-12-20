@@ -23,6 +23,7 @@ HIST = "2006-2014"
 REGION = (-94, -74, -19, 3)  # centre limits, west/east/south/north
 ARRAY = "1365180"
 TASKS = 12
+NODE = "hpc-13.grit.ucsb.edu"
 
 
 def require(ok, reason):
@@ -30,12 +31,36 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def completed(records):
-    """Reject missing, pending, repeated, failed and compressed array records."""
-    rows = [line.split("|") for line in records.splitlines() if line.strip()]
-    return (len(rows) == TASKS and
-            {tuple(row) for row in rows} ==
-            {(f"{ARRAY}_{i}", "pilot245", "COMPLETED", "0:0") for i in range(TASKS)})
+def check_separation(records, queue, own_job):
+    """Only allow the known pilot to overlap, with all its active tasks fenced off."""
+    tasks = {}
+    for line in records.splitlines():
+        job, name, state, code = line.split("|")
+        require(job not in tasks and name == "pilot245" and code == "0:0" and
+                state in {"COMPLETED", "PENDING", "RUNNING"}, f"Unexpected array status: {line}")
+        tasks[job] = state
+    require(set(tasks) == {f"{ARRAY}_{i}" for i in range(TASKS)}, "Incomplete array accounting")
+    live = set()
+    found_self = False
+    for line in queue.splitlines():
+        job, name, state, nodes, excluded = line.split("|")
+        if job == own_job:
+            require(state == "RUNNING" and nodes == NODE and name == "o2-regional",
+                    "Expected the single-node oxygen allocation on hpc-13")
+            found_self = True
+        elif job in tasks:
+            require(name == "pilot245" and NODE in excluded.split(",") and
+                    (state == "PENDING" or (state == "RUNNING" and nodes and NODE not in nodes)),
+                    f"Seasonal isolation failed: {line}")
+            live.add(job)
+        else:
+            require(name not in {"o2-regional", "pilot245"} and "season" not in name.lower()
+                    and not name.startswith(("add_anom", "delta_", "verify_ssp245")),
+                    f"Other downscaling work requires review: {line}")
+    require(found_self, "Oxygen job missing from Slurm queue")
+    require(live == {j for j, state in tasks.items() if state != "COMPLETED"},
+            "Queue and accounting disagree on active array tasks")
+    print(f"Verified {NODE} isolation from {len(live)} active array tasks", flush=True)
 
 
 def command(*args):
@@ -49,15 +74,11 @@ def check_allocation():
             "codex/oxygen-correction-pilot", "Use an isolated oxygen correction checkout")
     require(not command("git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"),
             "Tracked changes in validation checkout")
-    records = command("sacct", "-nPX", "-j", ARRAY, "-o", "JobID%40,JobName%40,State,ExitCode")
-    require(completed(records), f"Array {ARRAY} needs all {TASKS} successful tasks")
-    active = command("squeue", "-h", "-u", command("id", "-un"), "-o", "%A|%j")
-    for line in active.splitlines():
-        job, name = line.split("|", 1)
-        if job != os.environ["SLURM_JOB_ID"]:
-            require(not (name == "pilot245" or "season" in name.lower() or
-                         name.startswith(("add_anom", "delta_", "verify_ssp245"))),
-                    f"Downscaling work is still queued or running: {line}")
+    require(command("hostname", "-f") == NODE and Path(os.environ["SLURM_SUBMIT_DIR"]).resolve() == ROOT,
+            "Dedicated oxygen checkout on hpc-13 required")
+    records = command("sacct", "--array", "-nPX", "-j", ARRAY, "-o", "JobID%40,JobName%40,State,ExitCode")
+    active = command("squeue", "-r", "-h", "-u", command("id", "-un"), "-o", "%i|%j|%T|%N|%x")
+    check_separation(records, active, os.environ["SLURM_JOB_ID"])
 
 
 def sources(sb5):
@@ -228,6 +249,7 @@ def run(sb5, root, region=REGION, levels=50):
     start = time.monotonic()
     inputs = inventory(sb5, region, levels)
     (root/"inputs.json").write_text(json.dumps(inputs, indent=2))
+    print("Staging regional input slices", flush=True)
     fine, coarse = stage(root, region, inputs)
     report = dict(region=region, levels=levels, scenario=SCENARIO, window=WINDOW,
                   job=os.getenv("SLURM_JOB_ID"), revision=command("git", "-C", str(ROOT), "rev-parse", "HEAD"),
@@ -235,6 +257,7 @@ def run(sb5, root, region=REGION, levels=50):
     rows = []
     for model in MODELS:
         t0 = time.monotonic()
+        print("Starting", model, flush=True)
         products = downscale(root, model, fine, coarse, "remapdis")
         counts = validate(root, model, products, coarse, rows)
         report["models"][model] = dict(seconds=time.monotonic()-t0, padded_counts=counts)
@@ -264,14 +287,30 @@ def main():
         return
     require(__debug__, "Validation requires Python assertions")
     check_allocation()
-    parent = (ROOT/"cache").resolve()
-    require(parent.parent == ROOT and not parent.is_relative_to(SB5.resolve()),
-            "Use private checkout storage")
-    parent.mkdir(exist_ok=True)
-    require(shutil.disk_usage(parent).free >= 16*1024**3, "Provide 16 GiB free for private outputs")
-    root = Path(tempfile.mkdtemp(prefix="oxygen_regional_", dir=parent))
-    print("Private run directory", root, flush=True)
-    run(SB5, root)
+    job = os.environ["SLURM_JOB_ID"]
+    require(job.isdecimal() and ROOT.is_relative_to(Path.home().resolve()) and
+            not ROOT.is_relative_to(SB5.resolve()), "Use a private checkout under HOME")
+    scratch = Path("/tmp")
+    require(command("findmnt", "-n", "-o", "FSTYPE", "-T", str(scratch)) in {"ext4", "xfs"}
+            and shutil.disk_usage(scratch).free >= 16*1024**3, "Need 16 GiB free on local disk")
+    out = ROOT/f"validation-{job}"
+    out.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=f"oxygen-{job}-", dir=scratch) as tmp:
+        root = Path(tmp)
+        os.environ["TMPDIR"] = tmp
+        print("Local scratch", root, "private results", out, flush=True)
+        try:
+            run(SB5, root)
+        finally:
+            for src in root.rglob("*"):
+                if src.is_file() and src.suffix in {".log", ".json", ".csv", ".txt"}:
+                    dest = out/src.relative_to(root)
+                    dest.parent.mkdir(exist_ok=True, parents=True)
+                    shutil.copyfile(src, dest)
+        # Keep final regional NetCDFs only, without the worker scratch trees.
+        shutil.copytree(root/"products", out/"products")
+        (out/"COMPLETE").write_text(job+"\n")
+    print("Validated and saved", out, flush=True)
 
 
 if __name__ == "__main__":

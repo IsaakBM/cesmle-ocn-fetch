@@ -81,6 +81,8 @@ for token in tokens:
             variable = env.get('COASTAL_MASK_VAR') or env['VAR'] if index == 2 else env['VAR']
             if variable not in ds.variables:
                 raise SystemExit(f'ERROR: Missing variable in {path}')
+            if addition and index == 1 and variable == "o2" and "o2_model_historical" not in ds.variables:
+                raise SystemExit(f"ERROR: Regenerate oxygen delta with o2_model_historical: {path}")
             if period_field:
                 import calendar
                 import datetime as dt
@@ -183,6 +185,10 @@ def validate_period_product(path, baseline, future, mask_source=None):
                           getattr(reference.variables[env['VAR']], 'units', ''))
         if not expected_units or getattr(field, 'units', '') != expected_units:
             raise ValueError(f'{mode.title()} output scientific units mismatch: {path}')
+        if env["VAR"] == "o2":
+            companion = "o2_fractional_applied" if addition else "o2_model_historical"
+            if companion not in result.variables or result[companion].dimensions != field.dimensions:
+                raise ValueError(f"Missing or misaligned {companion}: {path}")
         mode_key = 'anomaly_mode' if addition else 'delta_mode'
         if getattr(field, mode_key, '') != env.get('ANOMALY_MODE' if addition else 'DELTA_MODE', 'additive'):
             raise ValueError(f'{mode.title()} output calculation-mode annotation mismatch: {path}')
@@ -339,6 +345,12 @@ fi
 # ==============================================================================
 DATASET_LABEL="${DATASET_LABEL:-dataset}"
 VAR="${VAR:-}"
+if [[ "$VAR" == o2 ]]; then
+  # SLURM may execute a spooled copy of the worker from the repository root.
+  oxygen_dir="$(dirname "${BASH_SOURCE[0]}")"
+  [[ -f "$oxygen_dir/oxygen_transfer.py" ]] || oxygen_dir="$PWD/scripts/core"
+  export PYTHONPATH="$oxygen_dir${PYTHONPATH:+:$PYTHONPATH}"
+fi
 BASELINE_FILE="${BASELINE_FILE:-}"
 FUTURE_FILE="${FUTURE_FILE:-}"
 OUT_DIR="${OUT_DIR:-}"
@@ -523,15 +535,24 @@ PY_SPATIAL_CHECK
 finalize_delta() {
   python3 - "$1" "$FUTURE_FILE" "$VAR" "$DELTA_MODE" \
     "${DELTA_BASELINE_SOURCE:-$BASELINE_FILE}" "${DELTA_FUTURE_SOURCE:-$FUTURE_FILE}" \
-    "$BASELINE_TAG" "$FUTURE_TAG" "$DELTA_MONTH" "$DELTA_SEASON" <<'PY_DELTA_METADATA'
+    "$BASELINE_TAG" "$FUTURE_TAG" "$DELTA_MONTH" "$DELTA_SEASON" "$BASELINE_FILE" "$TMP_DELTA" <<'PY_DELTA_METADATA'
 import sys
 import netCDF4 as nc
 import numpy as np
 
-path, future, variable, mode, baseline_source, future_source, base_tag, future_tag, month, season = sys.argv[1:]
+path, future, variable, mode, baseline_source, future_source, base_tag, future_tag, month, season, baseline, native = sys.argv[1:]
 with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
     if variable not in out.variables:
         raise ValueError(f'Missing scientific delta variable: {variable}')
+    if variable == "o2":
+        from oxygen_transfer import HISTORY, attach_history
+        if mode != "additive":
+            raise ValueError("Oxygen requires an additive model delta")
+        if path == native:
+            with nc.Dataset(baseline) as historical:
+                attach_history(out, historical, source)
+        elif HISTORY not in out.variables:
+            raise ValueError("Lost historical oxygen during delta remap")
     for name in source.ncattrs():
         if name.startswith('climatology_'):
             out.setncattr(name, source.getncattr(name))
@@ -772,7 +793,9 @@ if [[ "$REGRID_DELTA" == "yes" ]]; then
     cdo -L -O ${CDO_OUTPUT_ARGS[@]+"${CDO_OUTPUT_ARGS[@]}"} merge -selname,"${VAR}" "${TMP_REGRID_MASKED}" -selname,"${QC_MASK_NAME}" "${TMP_REGRID_MASK}" "${TMP_REGRID}"
     rm -f "${TMP_REGRID_DATA}" "${TMP_REGRID_MASK}" "${TMP_REGRID_MASKED}"
   else
-    cdo -L -O ${CDO_OUTPUT_ARGS[@]+"${CDO_OUTPUT_ARGS[@]}"} ${METHOD},"${GRIDFILE}" -selname,"${VAR}" "${DELTA_FILE}" "${TMP_REGRID}"
+    fields="$VAR"
+    if [[ "$VAR" == o2 ]]; then fields="o2,o2_model_historical"; fi
+    cdo -L -O ${CDO_OUTPUT_ARGS[@]+"${CDO_OUTPUT_ARGS[@]}"} ${METHOD},"${GRIDFILE}" -selname,"${fields}" "${DELTA_FILE}" "${TMP_REGRID}"
   fi
   finalize_delta "$TMP_REGRID"
   mv -f "${TMP_REGRID}" "${REGRID_FILE}"

@@ -277,7 +277,7 @@ process_one_file() (
   base="$(basename "${infile}" .nc)"
   outfile="${OUT_ROOT}/${rel_dir}/${base}.tif"
   manifest_key="$(echo "${rel_path}" | tr '/' '_' | tr -cd '[:alnum:]_.-')"
-  manifest_part="$(mktemp "${TMP_DIR}/manifest_parts/part.XXXXXX.csv")"
+  manifest_part="$(mktemp "${TMP_DIR}/manifest_parts/part.XXXXXX")"
 
   echo
   echo "[START] ${rel_path}"
@@ -293,7 +293,7 @@ process_one_file() (
     "${manifest_part}" \
     "${OVERWRITE}" \
     "${FUTURE_UO_UVEL_CM_S_TO_M_S}" \
-    "${TMP_DIR}/$(basename "${manifest_part}" .csv).encoded.tmp.nc" <<'PY'
+    "${TMP_DIR}/$(basename "${manifest_part}").encoded.tmp.nc" <<'PY'
 import csv
 import json
 import os
@@ -460,7 +460,7 @@ preferred_xy = [
     ("x", "y"),
 ]
 
-ignored_vars = {"time_bnds", "climatology_bnds", "lat_bnds", "lon_bnds", "depth_bnds"}
+ignored_vars = {"o2_fractional_applied", "time_bnds", "climatology_bnds", "lat_bnds", "lon_bnds", "depth_bnds"}
 
 def is_ignored_var(name: str) -> bool:
     lower = name.lower()
@@ -933,7 +933,7 @@ printf '%s\0' "${files[@]}" \
 xargs_status=$?
 set -e
 
-mapfile -t manifest_parts < <(find "${TMP_DIR}/manifest_parts" -type f -name "*.csv" | sort)
+mapfile -t manifest_parts < <(find "${TMP_DIR}/manifest_parts" -type f -name "part.*" | sort)
 if (( xargs_status != 0 )); then
   echo "ERROR: GeoTIFF workers failed; the existing manifest is retained." >&2
   exit "$xargs_status"

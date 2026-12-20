@@ -165,8 +165,8 @@ if (( ${#INPUT_FILES[@]} < MIN_MODELS )); then
   exit 1
 fi
 
-if [[ "${VALIDATE_INPUT_TIME}" != "off" ]]; then
-  python3 - <<PY
+if [[ "${VALIDATE_INPUT_TIME}" != "off" || "$VAR" == o2 ]]; then
+  python3 - "${SOURCE_PATHS[@]}" <<PY
 import re
 import sys
 import numpy as np
@@ -174,7 +174,7 @@ import xarray as xr
 
 window = "${WINDOW}"
 mode = "${VALIDATE_INPUT_TIME}"
-input_files = """${SOURCE_PATHS[*]}""".split()
+input_files = sys.argv[1:]
 start_year, end_year = [int(x) for x in window.split("-", 1)]
 
 def years_from_values(values):
@@ -189,6 +189,12 @@ def years_from_values(values):
 issues = []
 for path in input_files:
     with xr.open_dataset(path) as ds:
+        if "${VAR}" == "o2":
+            if (ds.o2.attrs.get("oxygen_transfer_method") != "limited_fractional_decline"
+                    or "o2_fractional_applied" not in ds):
+                raise ValueError(f"Expected a corrected oxygen member, found {path}")
+        if mode == "off":
+            continue
         if "time" not in ds:
             issues.append(f"{path}: missing time coordinate")
             continue
@@ -244,7 +250,10 @@ fi
 QC_MASK_NAME="${VAR}_log_ratio_qc_valid"
 declare -a STAT_INPUTS=()
 for input_file in "${INPUT_FILES[@]}"; do
-  if cdo -s showname "${input_file}" | tr ' ' '\n' | grep -Fxq "${QC_MASK_NAME}"; then
+  if [[ "$VAR" == o2 ]]; then
+    # Per-model fractional flags are not scientific ensemble variables.
+    STAT_INPUTS+=("-selname,o2" "${input_file}")
+  elif cdo -s showname "${input_file}" | tr ' ' '\n' | grep -Fxq "${QC_MASK_NAME}"; then
     # The per-model QC mask is provenance for rejected cells, not a scientific
     # ensemble variable. The separate model_count product records its effect.
     STAT_INPUTS+=("-delname,${QC_MASK_NAME}" "${input_file}")

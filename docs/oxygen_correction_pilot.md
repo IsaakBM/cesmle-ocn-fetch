@@ -4,7 +4,7 @@
 
 [Historical validation results and scorecard](oxygen_historical_validation.md)
 
-**Decision as of 20 December 2026** · Convert the oxygen change once before addition. Keep both negative-value treatments experimental. Validate the limited decline against independent profiles and use the flagged zero floor as the comparison. Neither the production worker nor its defaults have changed. No rebuild was launched.
+**Branch update** · The [local pipeline test](oxygen_pipeline_subset.md) implements limited fractional decline on the oxygen correction branch. The comparisons below describe the earlier point pilot. Production files and the seasonal runs remain unchanged.
 
 [Open the local interactive comparison](../cache/oxygen_pilot/comparison.html) after generating it with the commands below. Select a site, season and depth to inspect each model, the mean and the sample standard deviation (SD).
 
@@ -57,7 +57,7 @@ The last two columns average the cell means and the cell sample SDs separately, 
 | MPI-LR | 17 | 19 | 17 | 17 | 17 | 17 |
 | UKESM | 0 | 0 | 0 | 6 | 0 | 0 |
 
-## Before a production decision
+## Follow-up checks identified in the point pilot
 
 1. Evaluate both approaches on independent repeated or held-out historical profiles with matched periods, units, depths and seasons. Compare errors, imposed zeroes, changes in low-oxygen extent and ensemble spread. Include positive controls off Chile. Never infer observed anoxia from the floor.
 2. Check consistent historical and future remapping for IPSL. For limited declines, align H and F to the same target cells and define handling for missing inputs and coastal fill. This point test bypasses the full remap, coastal fill, top fill and export workers.

@@ -313,6 +313,14 @@ suggest_z_scale_and_note() {
   fi
 }
 
+oxygen_factor() {
+  case "$1" in
+    "mol m-3"|"mol m^-3"|"mol/m3"|"mol/m³") printf '1000' ;;
+    "mmol m-3"|"mmol m^-3"|"mmol/m3"|"mmol/m³") printf '1' ;;
+    *) printf 'review' ;;
+  esac
+}
+
 suggest_var_scale_and_note() {
   local var="$1"
   local source_units="$2"
@@ -354,12 +362,10 @@ suggest_var_scale_and_note() {
       fi
       ;;
     o2)
-      if [[ "${su}" == *"molm-3"* && "${bu}" == *"mmolm-3"* ]]; then
-        printf '1000,source oxygen looks mol/m3 and baseline looks mmol/m3'
-      elif [[ "${su}" == *"mmolm-3"* && "${bu}" == *"molm-3"* ]]; then
-        printf '0.001,source oxygen looks mmol/m3 and baseline looks mol/m3'
+      if [[ "$(oxygen_factor "$baseline_units")" == 1 && "$(oxygen_factor "$source_units")" != review ]]; then
+        printf '1,keep original model units for paired oxygen deltas'
       else
-        printf '1,o2 units look compatible or need manual review'
+        printf 'review,unsupported oxygen units'
       fi
       ;;
     chl)
@@ -469,9 +475,13 @@ suggest_add_stage_scale_bounds_and_note() {
       fi
       ;;
     o2)
-      output_bounds="0:"
-      status="bounds_recommended"
-      note="oxygen is nonnegative; review final products for rare additive overshoot"
+      if [[ "$(oxygen_factor "$baseline_units")" == 1 && "$(oxygen_factor "$source_units")" != review ]]; then
+        status="automatic_oxygen_transfer"
+        note="worker converts oxygen by $(oxygen_factor "$source_units") and limits fractional declines without manual bounds"
+      else
+        status="review_add_stage_scale"
+        note="oxygen needs supported model units and an mmol/m3 hindcast"
+      fi
       ;;
     *)
       ;;

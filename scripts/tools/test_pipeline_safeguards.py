@@ -338,6 +338,12 @@ class SafeguardTests(unittest.TestCase):
                 self.assertFalse(list((self.root/'add_native').glob('.*.lock')))
 
     def test_seasonal_delta_and_downscaling_keep_future_bounds(self):
+        self.run_seasonal_pair("thetao")
+
+    def test_seasonal_oxygen_limited_decline(self):
+        self.run_seasonal_pair("o2")
+
+    def run_seasonal_pair(self, variable):
         import datetime as dt
         import netCDF4 as nc
 
@@ -350,7 +356,12 @@ class SafeguardTests(unittest.TestCase):
                 end = dt.datetime(year + 8, last, day)
                 midpoint = start + dt.timedelta(days=(end - start).days // 2)
                 path = self.root/f'{role}_{season}.nc'
-                self.field(value, midpoint.date().isoformat()).to_netcdf(path)
+                field = self.field(value, midpoint.date().isoformat())
+                if variable == "o2":
+                    field = field.rename("o2")
+                    field.attrs["units"] = "mmol m-3" if role == "trusted" else "mol m-3"
+                    field.values[:] = {"baseline": .1, "future": .01*index, "trusted": 20.}[role]
+                field.to_netcdf(path)
                 with nc.Dataset(path, 'r+') as ds:
                     ds.createDimension('bnds', 2)
                     bounds = ds.createVariable('time_bnds', 'f8', ('time', 'bnds'))
@@ -370,7 +381,7 @@ class SafeguardTests(unittest.TestCase):
         grid = self.root/'grid.txt'
         grid.write_text('gridtype = lonlat\nxsize = 2\nysize = 2\nxfirst = 0\nxinc = 2\nyfirst = -1\nyinc = 2\n')
         scratch, delta, output = (self.root/name for name in ('scratch', 'delta', 'downscaled'))
-        common = dict(VAR='thetao', CLIMATOLOGY_MODE='seasonal', BASELINE_TAG='2006-2014',
+        common = dict(VAR=variable, CLIMATOLOGY_MODE='seasonal', BASELINE_TAG='2006-2014',
                       FUTURE_TAG='2050-2058', OUT_PREFIX='fixture')
         result = self.run_script(
             DELTA, **common, DELTA_MODE='additive', DELTA_SCRATCH_ROOT=str(scratch),
@@ -384,7 +395,7 @@ class SafeguardTests(unittest.TestCase):
             ADD, **common, ANOMALY_MODE='additive', ADD_SCRATCH_ROOT=str(scratch),
             BASELINE_FILE=str(self.root/'trusted_{season}.nc'),
             ANOMALY_FILE=str(self.root/'delta_regrid/fixture_season_{season}_delta_2050-2058_minus_2006-2014_grid_fixture.nc'),
-            COASTAL_MASK_FILE=str(self.root/'trusted_{season}.nc'), COASTAL_MASK_VAR='thetao',
+            COASTAL_MASK_FILE=str(self.root/'trusted_{season}.nc'), COASTAL_MASK_VAR=variable,
             OUT_DIR=str(output), REGRID_OUTPUT='yes', REGRID_METHOD='remapnn',
             REGRID_GRIDFILE=str(grid), REGRID_OUT_DIR=str(self.root/'downscaled_regrid'),
             REGRID_SUFFIX='grid_fixture',
@@ -397,10 +408,69 @@ class SafeguardTests(unittest.TestCase):
             for path in (output/f'{stem}.nc', self.root/'downscaled_regrid'/f'{stem}_grid_fixture.nc'):
                 self.assert_climatology_time(path, month, start, end)
                 with xr.open_dataset(path) as ds:
-                    np.testing.assert_allclose(ds.thetao, 20. + index)
+                    if variable == "o2":
+                        np.testing.assert_allclose(ds.o2, 2.*index)
+                        np.testing.assert_array_equal(ds.o2_fractional_applied.values, 1)
+                        self.assertEqual(ds.o2.units, "mmol m-3")
+                    else:
+                        np.testing.assert_allclose(ds.thetao, 20. + index)
                     self.assertEqual(ds.attrs['climatology_season'], season)
                     self.assertEqual(int(ds.attrs['climatology_season_years']), 9)
         self.assertFalse(list(scratch.iterdir()))
+
+    def test_oxygen_guards_and_top_fill(self):
+        baseline, delta = self.root/"base.nc", self.root/"delta.nc"
+        b = self.field(10.).rename("o2")
+        b.attrs["units"] = "mmol m-3"
+        b.values[..., 1, 1] = np.nan
+        b.to_netcdf(baseline)
+        h = b.copy(data=np.full(b.shape, 20.)).rename("o2_model_historical")
+        d = b.copy(data=np.full(b.shape, -4.))
+        d.values[:, 0] = np.nan
+        h.values[:, 0] = np.nan
+
+        def run(**kwargs):
+            return self.run_script(ADD, VAR="o2", BASELINE_FILE=str(baseline),
+                                   ANOMALY_FILE=str(delta), OUT_DIR=str(self.root/"out"),
+                                   COASTAL_FILL_REQUIRE_COMPLETE="yes", **kwargs)
+
+        d.to_netcdf(delta)
+        self.assertIn("Regenerate oxygen delta", run().stderr)
+        ds = xr.merge([d, h])
+        ds.to_netcdf(delta)
+        self.assertIn("manual scale", run(ANOMALY_SCALE_SPEC="o2:1000").stderr)
+        self.assertIn("Manual bounds", run(OUTPUT_BOUNDS_SPEC="o2:0:").stderr)
+        for top, expected, flag in (("yes", 8, 1), ("no", 10, 0)):
+            result = run(FILL_TOP_MISSING_ANOMALY=top)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            path, = (self.root/"out").glob("*.nc")
+            with xr.open_dataset(path) as out:
+                self.assertEqual(out.o2.oxygen_scale_factor, 1)
+                self.assertEqual(out.o2.values[0, 0, 0, 0], expected)
+                self.assertEqual(out.o2_fractional_applied.values[0, 0, 0, 0], flag)
+                self.assertTrue(np.isnan(out.o2.values[..., 1, 1]).all())
+        ds.o2_model_historical.values[0, 0, 0, 0] = 1
+        ds.to_netcdf(delta)
+        self.assertIn("share coastal donors", run().stderr)
+
+    def test_oxygen_transfer_edges(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("oxygen_transfer", ADD.with_name("oxygen_transfer.py"))
+        oxygen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oxygen)
+        b = np.array([[10., 10., 10., 10., 10., 10., 0., np.nan]])
+        h = np.array([[20., 20., 10., 5., 0., 20., 20., 5.]])
+        d = np.array([[-15., -1., -3., -3., 5., -20., -5., 1.]])
+        for scale in (1, 1000):
+            result, flags = oxygen.transfer(b, h/scale, d/scale, scale)
+            np.testing.assert_allclose(result, [[2.5, 9.5, 7., 7., 15., 0., 0., np.nan]])
+            np.testing.assert_equal(flags, [[1., 1., 0., 0., 0., 1., 1., np.nan]])
+        for unit in ("Mol m-3", "µmol/kg", "", None):
+            with self.assertRaises(ValueError):
+                oxygen.factor(unit)
+        for invalid in ((-b, h, d), (b, -h, d), (b, h, d-21)):
+            with self.assertRaises(ValueError):
+                oxygen.transfer(*invalid, 1)
 
     def test_log_ratio_factor_bounds_mask_extremes(self):
         base = self.root/'base.nc'; future_path = self.root/'future.nc'; out = self.root/'out'

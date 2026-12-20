@@ -121,6 +121,12 @@ export OMP_NUM_THREADS=1
 # ==============================================================================
 DATASET_LABEL="${DATASET_LABEL:-dataset}"
 VAR="${VAR:-}"
+if [[ "$VAR" == o2 ]]; then
+  # SLURM may execute a spooled copy of the worker from the repository root.
+  oxygen_dir="$(dirname "${BASH_SOURCE[0]}")"
+  [[ -f "$oxygen_dir/oxygen_transfer.py" ]] || oxygen_dir="$PWD/scripts/core"
+  export PYTHONPATH="$oxygen_dir${PYTHONPATH:+:$PYTHONPATH}"
+fi
 BASELINE_FILE="${BASELINE_FILE:-}"
 ANOMALY_FILE="${ANOMALY_FILE:-}"
 OUT_DIR="${OUT_DIR:-}"
@@ -297,7 +303,7 @@ detect_gridtype() {
   local src="$1"
   local gridtype
 
-  gridtype="$(/usr/bin/cdo -s griddes "$src" 2>/dev/null | awk '$1 == "gridtype" {print $3; exit}')"
+  gridtype="$(cdo -s griddes "$src" 2>/dev/null | awk '$1 == "gridtype" {print $3; exit}')"
   if [[ -z "$gridtype" ]]; then
     gridtype="unknown"
   fi
@@ -330,6 +336,8 @@ remap_preserving_qc_mask() {
   local method="$3"
   local gridfile="$4"
   local prefix="$5"
+  local fields="$VAR"
+  if [[ "$VAR" == o2 ]]; then fields="o2,$6"; fi
   local data_tmp="${prefix}.data.nc"
   local mask_tmp="${prefix}.mask.nc"
   local masked_tmp="${prefix}.masked.nc"
@@ -348,7 +356,7 @@ remap_preserving_qc_mask() {
     cdo -L -O ${output_args[@]+"${output_args[@]}"} merge -selname,"${VAR}" "${masked_tmp}" -selname,"${QC_MASK_NAME}" "${mask_tmp}" "${dst}"
     rm -f "${data_tmp}" "${mask_tmp}" "${masked_tmp}"
   else
-    cdo -L -O ${output_args[@]+"${output_args[@]}"} "${method},${gridfile}" -selname,"${VAR}" "${src}" "${dst}"
+    cdo -L -O ${output_args[@]+"${output_args[@]}"} "${method},${gridfile}" -selname,"${fields}" "${src}" "${dst}"
   fi
 
   # CDO may preserve the raw climatology-bounds values while changing the
@@ -364,6 +372,9 @@ from netCDF4 import Dataset
 source_path, destination_path = sys.argv[1:]
 
 with Dataset(source_path) as source, Dataset(destination_path, "r+") as destination:
+    if "o2_fractional_applied" in source.variables:
+        from oxygen_transfer import restore_output
+        restore_output(source, destination)
     # CDO merge (used to reattach the categorical QC mask) can discard the
     # scientific globals as well as changing time encoding. Restore these from
     # the source whose values were remapped, leaving CDO's history intact.
@@ -527,7 +538,7 @@ if [[ "$REMAP_ANOMALY_TO_BASELINE" == "yes" ]]; then
   echo "INFO: anomaly remap method resolved to: ${anom_method}"
   remap_preserving_qc_mask \
     "${ANOMALY_FILE}" "${TMP_ANOM_TARGET}" "${anom_method}" \
-    "${ANOMALY_GRIDFILE}" "${TMP_ANOM_TARGET%.nc}.work"
+    "${ANOMALY_GRIDFILE}" "${TMP_ANOM_TARGET%.nc}.work" o2_model_historical
   ANOMALY_FOR_PYTHON="${TMP_ANOM_TARGET}"
   echo "[DONE ] ${TMP_ANOM_TARGET}"
 fi
@@ -943,7 +954,8 @@ def fill_slice_require_complete(data2d, wet2d):
     remaining = int(pending.sum())
     return filled, total_added, remaining, max_wave
 
-base_var = pick_main_var(ds_base)
+oxygen = "${VAR}" == "o2"
+base_var = pick_main_var(ds_base, "o2" if oxygen else None)
 
 anom_candidates = [
     v for v in ds_anom.data_vars
@@ -963,6 +975,19 @@ for v in anom_candidates:
         break
 if anom_var is None:
     anom_var = anom_candidates[0]
+
+if oxygen:
+    anom_var = "o2"
+    import oxygen_transfer as o2
+    oxygen_scale = o2.check_pair(ds_anom)
+    if o2.factor(ds_base[base_var].attrs.get("units")) != 1:
+        raise ValueError("Oxygen hindcast must be in mmol/m³")
+    if anomaly_mode != "additive" or parse_anomaly_scale(anomaly_scale_spec, base_var) != 1:
+        raise ValueError("Use additive oxygen deltas without a manual scale")
+    if parse_output_bounds(output_bounds_spec, base_var) != (None, None):
+        raise ValueError("Manual bounds conflict with limited fractional decline")
+    if coastal_fill_require_complete and coastal_fill_complete_fallback_value != 0:
+        raise ValueError("Oxygen only supports no-change fallback")
 
 da_base = ds_base[base_var]
 da_anom = ds_anom[anom_var]
@@ -984,6 +1009,9 @@ for dim in da_base.dims:
     if dim in da_anom_aligned.dims and dim in da_base.coords:
         da_anom_aligned = da_anom_aligned.assign_coords({dim: da_base.coords[dim]})
 da_anom_aligned = da_anom_aligned.transpose(*da_base.dims)
+
+if oxygen:
+    da_history = ds_anom[o2.HISTORY].transpose(*da_base.dims).assign_coords(da_anom_aligned.coords)
 
 xy_dims = infer_xy_dims(da_base)
 other_dims = [d for d in da_base.dims if d not in xy_dims]
@@ -1008,6 +1036,11 @@ if coastal_fill:
 
     flat_base = base_arr.reshape((-1,) + base_arr.shape[-2:])
     flat_anom = anom_arr.reshape((-1,) + anom_arr.shape[-2:])
+    # The same finite mask and deterministic donor search apply to D and H.
+    if oxygen:
+        history_arr = np.array(da_history.transpose(*other_dims, *xy_dims).values,
+                               dtype=float, copy=True)
+        flat_history = history_arr.reshape(flat_anom.shape)
     flat_mask = (
         mask_arr.reshape((-1,) + mask_arr.shape[-2:])
         if mask_arr is not None
@@ -1042,18 +1075,14 @@ if coastal_fill:
             flat_base[idx] = filled_base_slice
             baseline_fill_count += added_base
 
-        if coastal_fill_method == "nearest":
-            filled_slice, added = fill_slice_nearest(
-                flat_anom[idx], wet_mask, fill_geometry
-            )
-        else:
-            filled_slice, added = fill_slice_distance_weighted(
-                flat_anom[idx],
-                wet_mask,
-                fill_geometry,
-                coastal_fill_min_donors,
-            )
-        flat_anom[idx] = filled_slice
+        for field in ([flat_anom, flat_history] if oxygen else [flat_anom]):
+            if coastal_fill_method == "nearest":
+                filled_slice, added = fill_slice_nearest(field[idx], wet_mask, fill_geometry)
+            else:
+                filled_slice, added = fill_slice_distance_weighted(
+                    field[idx], wet_mask, fill_geometry, coastal_fill_min_donors
+                )
+            field[idx] = filled_slice
         coastal_fill_count += added
 
     if fill_top_missing_anomaly:
@@ -1063,6 +1092,8 @@ if coastal_fill:
             zaxis = trans_anom.dims.index(zdim_anom)
             moved = np.moveaxis(anom_arr, zaxis, 0)
             moved_shape = moved.shape
+            if oxygen:
+                top_h = np.moveaxis(history_arr, zaxis, 0).reshape(moved_shape[0], -1)
             flat_anom_top = moved.reshape(moved_shape[0], -1)
 
             first_valid_indices = np.full(flat_anom_top.shape[1], -1, dtype=int)
@@ -1082,9 +1113,13 @@ if coastal_fill:
                 )
                 if np.any(fill_mask):
                     flat_anom_top[level_idx, fill_mask] = donor_values[fill_mask]
+                    if oxygen:
+                        top_h[level_idx, fill_mask] = top_h[first_valid_indices[fill_mask], fill_mask]
                     filled_top_anomaly_count += int(fill_mask.sum())
 
             anom_arr[...] = np.moveaxis(flat_anom_top.reshape(moved_shape), 0, zaxis)
+            if oxygen:
+                history_arr[...] = np.moveaxis(top_h.reshape(moved_shape), 0, zaxis)
 
     if coastal_fill_require_complete:
         for idx in range(flat_anom.shape[0]):
@@ -1100,12 +1135,17 @@ if coastal_fill:
                 wet_mask,
             )
             flat_anom[idx] = completed_slice
+            if oxygen:
+                flat_history[idx] = fill_slice_require_complete(flat_history[idx], wet_mask)[0]
             coastal_force_fill_count += forced_added
             coastal_force_iterations = max(coastal_force_iterations, forced_iterations)
             if forced_remaining > 0:
                 fallback_mask = wet_mask & ~np.isfinite(flat_anom[idx])
                 fallback_count = int(fallback_mask.sum())
                 flat_anom[idx][fallback_mask] = coastal_fill_complete_fallback_value
+                if oxygen:
+                    # No donor anywhere in the layer. D=0 leaves B unchanged.
+                    flat_history[idx][fallback_mask] = 0
                 coastal_force_fallback_count += fallback_count
                 completed_remaining = int((wet_mask & ~np.isfinite(flat_anom[idx])).sum())
                 coastal_force_remaining += completed_remaining
@@ -1116,6 +1156,8 @@ if coastal_fill:
             f"remain missing after fallback assignment: remaining={coastal_force_remaining}"
         )
 
+    if oxygen:
+        da_history = xr.DataArray(history_arr, dims=trans_anom.dims).transpose(*da_base.dims)
     da_base_filled = xr.DataArray(
         flat_base.reshape(base_arr.shape),
         coords=trans_base.coords,
@@ -1138,7 +1180,13 @@ anomaly_scale_factor = parse_anomaly_scale(anomaly_scale_spec, base_var)
 if anomaly_scale_factor != 1.0:
     da_anom_filled = da_anom_filled * anomaly_scale_factor
 
-if anomaly_mode == "additive":
+if oxygen:
+    anomaly_scale_factor = oxygen_scale
+    corrected, fractional = o2.transfer(da_base_filled.values, da_history.values,
+                                        da_anom_filled.values, oxygen_scale)
+    da_out = da_base.copy(data=corrected)
+    flag = da_base.copy(data=fractional)
+elif anomaly_mode == "additive":
     da_out = da_base_filled + da_anom_filled
 elif anomaly_mode == "log_ratio":
     valid_log_apply = (
@@ -1159,6 +1207,9 @@ output_attrs.update({
         else "baseline * exp(anomaly)"
     ),
 })
+if oxygen:
+    output_attrs.update(oxygen_transfer_method=o2.METHOD, oxygen_scale_factor=oxygen_scale,
+                        anomaly_apply_formula="B*(H+D)/H if D<0 and B<H else B+D (mmol/m3)")
 da_out = xr.DataArray(
     np.asarray(da_out.transpose(*da_base.dims).values),
     coords=da_base.coords,
@@ -1187,6 +1238,8 @@ if fill_top_missing:
         arr = transposed.values
         nlev = arr.shape[0]
         flat = arr.reshape(nlev, -1)
+        if oxygen:
+            flat_flags = flag.transpose(*transposed.dims).values.reshape(flat.shape)
 
         first_valid_indices = np.full(flat.shape[1], -1, dtype=int)
 
@@ -1203,8 +1256,12 @@ if fill_top_missing:
             for idx in range(donor_idx):
                 if not np.isfinite(flat[idx, col]):
                     flat[idx, col] = donor_val
+                    if oxygen:
+                        flat_flags[idx, col] = flat_flags[donor_idx, col]
                     filled_top_count += 1
 
+        if oxygen:
+            flag = xr.DataArray(flat_flags.reshape(arr.shape), dims=transposed.dims).transpose(*da_base.dims)
         filled_arr = flat.reshape(arr.shape)
         da_out = xr.DataArray(
             filled_arr,
@@ -1261,6 +1318,11 @@ if "${ADD_MONTH}${ADD_SEASON}":
         "downscaling_anomaly_file": "${ADD_ANOMALY_SOURCE:-$ANOMALY_FILE}",
         "downscaling_coastal_mask_file": "${ADD_COASTAL_MASK_SOURCE:-$COASTAL_MASK_FILE}",
     })
+if oxygen:
+    ds_out[o2.FLAG] = (da_base.dims, flag.values, dict(
+        units="1", long_name="Fractional oxygen decline applied",
+        flag_values=np.array([0, 1], dtype="f4"), flag_meanings="additive fractional_decline"))
+    print(f"OXYGEN FRACTIONAL     : {int(np.nansum(flag.values, dtype=float))}")
 if da_qc_mask is not None:
     qc_values = (np.asarray(da_qc_mask.values) >= 0.5).astype(np.int8)
     qc_coords = {
@@ -1290,6 +1352,8 @@ for coord_name in ds_out.coords:
 # NetCDF4 with zlib compression. Old/new file sizes are not a reliable
 # coverage check; compare valid/missing cell counts instead.
 encoding = {base_var: {"zlib": True, "complevel": 1}}
+if oxygen:
+    encoding[o2.FLAG] = {"zlib": True, "complevel": 1, "dtype": "f4"}
 if da_qc_mask is not None:
     encoding[qc_mask_var] = {
         "zlib": True,
@@ -1328,7 +1392,11 @@ if write_native:
 if write_filled_anom:
     filled_name = f"{anom_var}_filled"
     ds_filled = ds_anom.copy()
-    ds_filled[filled_name] = da_anom_filled.rename(filled_name)
+    if oxygen:
+        ds_filled[o2.HISTORY + "_filled"] = (da_base.dims, da_history.values, da_anom.attrs.copy())
+        ds_filled[filled_name] = (da_base.dims, da_anom_filled.values, da_anom.attrs.copy())
+    else:
+        ds_filled[filled_name] = da_anom_filled.rename(filled_name)
     ds_filled.to_netcdf(filled_anom_file, format="NETCDF4")
 
 ds_base.close()
@@ -1374,7 +1442,7 @@ if [[ "$REGRID_OUTPUT" == "yes" ]]; then
   echo "[STEP5] Regridding final downscaled output"
   remap_preserving_qc_mask \
     "${NATIVE_FILE}" "${TMP_REGRID}" "${REGRID_METHOD}" \
-    "${REGRID_GRIDFILE}" "${TMP_REGRID%.nc}.work"
+    "${REGRID_GRIDFILE}" "${TMP_REGRID%.nc}.work" o2_fractional_applied
   mv -f "${TMP_REGRID}" "${REGRID_FILE}"
   echo "[DONE ] ${REGRID_FILE}"
 fi

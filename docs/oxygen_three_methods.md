@@ -2,7 +2,7 @@
 
 [Open the local comparison](../cache/oxygen_three_way/compare.html) to switch between observations, historical hindcast checks and the future scenario, and inspect adjacent sites where the raw sum crosses zero.
 
-**Recommendation** · Keep the negative-only rule experimental. It preserves every nonnegative sum, but it introduces a jump at zero and gives no clear improvement in ensemble accuracy. The unit conversion remains necessary under all three approaches. No production rule has been selected.
+**Recommendation** · Keep the negative-only rule experimental. It preserves every nonnegative sum, but it introduces a jump at zero and gives no clear improvement in ensemble accuracy. The unit conversion remains necessary under all three approaches. The [branch pilot](oxygen_pipeline_subset.md) now tests limited decline through both output grids. Production remains unchanged.
 
 ## What changed
 

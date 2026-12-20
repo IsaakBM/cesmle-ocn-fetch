@@ -1,5 +1,7 @@
 # Historical oxygen validation
 
+[Follow-up validation against independent observations](oxygen_independent_observations.md)
+
 [Open the interactive scorecard](../cache/oxygen_history/validation.html) · [Original projection pilot](oxygen_correction_pilot.md)
 
 **Recommendation** · Advance limited declines to a small, independent profile test. Keep flagged flooring as the comparison. The unit correction is justified. The historical test gives mixed evidence about the rule for negative values, so keep both methods experimental. No production change or rebuild was made.

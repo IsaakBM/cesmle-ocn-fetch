@@ -41,13 +41,23 @@ The annual hindcast on the fine grid already had identical concentrations at 0.4
 
 The saved projected mean, sample SD and count also matched between 0.494 and 1.541 m on both grids. Treat these two levels as the same near-surface information for this comparison.
 
-## Before a wider rebuild
+## Branch decision and checks before a wider rebuild
 
-1. Carry the missing-change flag through remapping and aggregation. Always publish the contributor count with the wet mask. Label a one-member result as a single projection. Leave sample SD missing below two members.
-2. Label the top field **near-surface oxygen**. Compare the current fill with using the native first layer within its depth bounds for both periods and the hindcast before changing the interpolation. Do not interpret the first two levels as evidence of a vertical gradient.
-3. Check how the regional boundary affects donor availability and review the IPSL input mask mismatch before scaling up. The pilot tests numerical consistency, not global coverage or accuracy against observations.
+Keep the existing shallow method. The [hindcast runner](../scripts/runners/ipcc_esgf_to_hindcast/run_add_anomaly_to_baseline_with_coastal_fill.sh#L54) enables upward copying of the first finite model change. The oxygen worker copies its paired historical reference too. The final fill handles leading baseline gaps. It cannot skip over a wet layer with no usable change to find a deeper donor. Label the top field **near-surface oxygen**.
 
-## Run record
+The branch now excludes unsupported changes in the ordinary oxygen worker, independent of the diagnostic option. Unsupported oxygen and its fractional flag remain missing before remapping. Coarse cells also need a supported native centre. The ensemble builder checks the `oxygen_ensemble_support=exclude_missing_change` attribute on each member and on any cached output it would reuse. Display a single contributing model as a single projection. Use the wet mask alongside the count.
+
+1. After seasonal work clears, repeat the [regional comparison](oxygen_regional_validation.md#optional-comparison-of-model-coverage) with the integrated worker and the same inputs. Verify the table above, donor depths, unchanged retained fine-grid values, zero fallback count, and independent mean, sample SD and count at both resolutions. Check the IPSL mask differences and any effect of the regional boundary. These counts apply only to this tile.
+2. Before scaling up, stage one scenario and window in a separate output tree. Check model membership, memory, storage and elapsed time at full size. Verify period labels and bounds separately for monthly and seasonal ensembles. The current ensemble builder stamps whole-window bounds and the annual comparison does not validate these period products.
+3. Regenerate oxygen deltas with paired historical fields from the source climatologies. Rebuild all five oxygen members, mean, sample SD, count and dependent exports at both resolutions. Keep the hindcast and unrelated variables unchanged. Never mix older oxygen products with corrected members.
+
+## Local checks of the integrated worker
+
+The offline regional tests cover zero, one, two and five contributing models on both grids. The one-model case uses a historical concentration and a change that are both zero. The result must still count. The two-model case checks the mean and sample SD against known values. Tests also check rejection of unmarked members and cached ensembles.
+
+Across the cached Peru and Ecuador checks, 16 projection and ensemble files and 10 historical test files matched the earlier supported values, fractional flags and masks exactly. The export checks decoded 64 rasters from the model sample and another 64 from a synthetic case with missing projections. These tests cover the integrated worker locally. The GRIT run below tested the earlier separate filtering step.
+
+## Original regional pilot run
 
 GRIT job 1365521 ran on hpc-13 for 9 minutes 22 seconds at commit `a14df8f` and exited 0. It used two CPUs, sequential members and local scratch, which was released. Peak sampled memory was 2,072,908 KiB. The seasonal array excluded hpc-13 and remained separate. Input metadata matched before and after. Shared storage served the input reads.
 

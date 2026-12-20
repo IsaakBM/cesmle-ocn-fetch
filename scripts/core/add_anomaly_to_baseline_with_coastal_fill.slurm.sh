@@ -108,7 +108,8 @@ export OMP_NUM_THREADS=1
 #                               propagation. A value of 0 means unchanged
 #                               baseline for additive anomalies and unchanged
 #                               multiplicative factor for log-ratio anomalies
-#                               (default: 0)
+#                               (default: 0). Oxygen always leaves unsupported
+#                               changes missing for ensemble calculations.
 #   OUTPUT_BOUNDS_SPEC        : optional space-separated bounds by output var.
 #                               Format: var:min:max. Leave min or max empty for
 #                               one-sided bounds, e.g. mlotst:0: siconc:0:1
@@ -987,7 +988,7 @@ if oxygen:
     if parse_output_bounds(output_bounds_spec, base_var) != (None, None):
         raise ValueError("Manual bounds conflict with limited fractional decline")
     if coastal_fill_require_complete and coastal_fill_complete_fallback_value != 0:
-        raise ValueError("Oxygen only supports no-change fallback")
+        raise ValueError("Oxygen excludes unsupported changes and does not accept custom fallback values")
 
 da_base = ds_base[base_var]
 da_anom = ds_anom[anom_var]
@@ -1021,6 +1022,7 @@ coastal_force_fill_count = 0
 coastal_force_remaining = 0
 coastal_force_iterations = 0
 coastal_force_fallback_count = 0
+oxygen_no_donor = 0
 filled_top_anomaly_count = 0
 baseline_domain_extension_count = 0
 baseline_fill_count = 0
@@ -1159,10 +1161,11 @@ if coastal_fill:
                 fallback_count = int(fallback_mask.sum())
                 if trace_sources:
                     flat_origin[idx][fallback_mask] = -1
-                flat_anom[idx][fallback_mask] = coastal_fill_complete_fallback_value
                 if oxygen:
-                    # No reachable donor. D=0 leaves B unchanged.
-                    flat_history[idx][fallback_mask] = 0
+                    # Keep both H and D missing. Actual zero changes remain finite.
+                    oxygen_no_donor += fallback_count
+                    continue
+                flat_anom[idx][fallback_mask] = coastal_fill_complete_fallback_value
                 coastal_force_fallback_count += fallback_count
                 completed_remaining = int((wet_mask & ~np.isfinite(flat_anom[idx])).sum())
                 coastal_force_remaining += completed_remaining
@@ -1226,6 +1229,7 @@ output_attrs.update({
 })
 if oxygen:
     output_attrs.update(oxygen_transfer_method=o2.METHOD, oxygen_scale_factor=oxygen_scale,
+                        oxygen_ensemble_support="exclude_missing_change",
                         anomaly_apply_formula="B*(H+D)/H if D<0 and B<H else B+D (mmol/m3)")
 da_out = xr.DataArray(
     np.asarray(da_out.transpose(*da_base.dims).values),
@@ -1260,8 +1264,14 @@ if fill_top_missing:
 
         first_valid_indices = np.full(flat.shape[1], -1, dtype=int)
 
+        # Keep the original top-fill boundary. Before exclusion, a wet cell
+        # without a change carried the baseline. Never skip past such a cell
+        # to borrow a deeper projection, or use it to supply shallower levels.
+        anchor = flat
+        if oxygen and oxygen_no_donor:
+            anchor = da_base_filled.transpose(*transposed.dims).values.reshape(flat.shape)
         for col in range(flat.shape[1]):
-            valid = np.where(np.isfinite(flat[:, col]))[0]
+            valid = np.where(np.isfinite(anchor[:, col]))[0]
             if valid.size > 0:
                 first_valid_indices[col] = int(valid[0])
 
@@ -1270,6 +1280,8 @@ if fill_top_missing:
             if donor_idx <= 0:
                 continue
             donor_val = flat[donor_idx, col]
+            if not np.isfinite(donor_val):
+                continue
             for idx in range(donor_idx):
                 if not np.isfinite(flat[idx, col]):
                     flat[idx, col] = donor_val
@@ -1393,6 +1405,8 @@ print(f"BASELINE CELLS FILLED : {baseline_fill_count}")
 print(f"ANOMALY CELLS FILLED  : {coastal_fill_count}")
 print(f"ANOMALY FORCE FILLED  : {coastal_force_fill_count}")
 print(f"ANOMALY FALLBACK ZERO : {coastal_force_fallback_count}")
+if oxygen:
+    print(f"OXYGEN NO DONOR       : {oxygen_no_donor}")
 print(f"FORCE FILL MAX WAVE   : {coastal_force_iterations}")
 print(f"TOP ANOMALY FILLED    : {filled_top_anomaly_count}")
 print(f"FIRST VALID INDEX     : {first_valid_index}")

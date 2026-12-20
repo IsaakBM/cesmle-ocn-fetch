@@ -193,6 +193,8 @@ for path in input_files:
             if (ds.o2.attrs.get("oxygen_transfer_method") != "limited_fractional_decline"
                     or "o2_fractional_applied" not in ds):
                 raise ValueError(f"Expected a corrected oxygen member, found {path}")
+            if ds.o2.attrs.get("oxygen_ensemble_support") != "exclude_missing_change":
+                raise ValueError(f"Rebuild oxygen member with missing-change exclusion: {path}")
         if mode == "off":
             continue
         if "time" not in ds:
@@ -225,6 +227,17 @@ mkdir -p "${mean_dir}" "${sd_dir}" "${count_dir}"
 
 if [[ "${OVERWRITE}" != "yes" ]]; then
   if [[ -f "${mean_out}" && -f "${sd_out}" && -f "${count_out}" ]]; then
+    if [[ "$VAR" == o2 ]]; then
+      python3 - "$mean_out" "$sd_out" "$count_out" <<'PY_CHECK_SUPPORT'
+import sys
+import xarray as xr
+
+for path, name in zip(sys.argv[1:], ("o2", "o2", "model_count")):
+    with xr.open_dataset(path, decode_times=False) as ds:
+        if ds[name].attrs.get("oxygen_ensemble_support") != "exclude_missing_change":
+            raise ValueError(f"Existing ensemble predates missing-change exclusion: {path}")
+PY_CHECK_SUPPORT
+    fi
     echo "[SKIP] Ensemble outputs exist (OVERWRITE=no): ${mean_out}, ${sd_out}, and ${count_out}"
     exit 0
   fi
@@ -282,9 +295,9 @@ window = "${WINDOW}"
 variable = "${VAR}"
 source_path = "${SOURCE_PATHS[0]}"
 outputs = [
-    ("${mean_out}", variable),
-    ("${sd_out}", variable),
-    ("${count_out}", "model_count"),
+    ("${mean_out}", variable, 1),
+    ("${sd_out}", variable, 2),
+    ("${count_out}", "model_count", 0),
 ]
 
 with xr.open_dataset(source_path) as source:
@@ -303,7 +316,7 @@ start = np.datetime64(start_text)
 end = np.datetime64(end_text)
 midpoint = start + (end - start) // 2
 
-for path, output_variable in outputs:
+for path, output_variable, minimum_models in outputs:
     with xr.open_dataset(path) as ds:
         out = ds.load()
     if output_variable not in out:
@@ -319,6 +332,11 @@ for path, output_variable in outputs:
             "valid_min": 0,
             "valid_max": ${#INPUT_FILES[@]},
         })
+    if variable == "o2":
+        # CDO ignores missing values for the mean and sample SD. The count
+        # stream maps missing values to zero, including outside the wet mask.
+        out[output_variable].attrs["oxygen_ensemble_support"] = "exclude_missing_change"
+        out[output_variable].attrs["minimum_contributing_models"] = minimum_models
     if "time" in out.dims:
         if out.sizes["time"] != 1:
             raise ValueError(

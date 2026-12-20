@@ -110,7 +110,7 @@ def restore_output(source, destination):
     field = destination["o2"]
     field.setncatts({name: source["o2"].getncattr(name) for name in
                      ("anomaly_mode", "anomaly_apply_formula", "oxygen_transfer_method",
-                      "oxygen_scale_factor")})
+                      "oxygen_scale_factor", "oxygen_ensemble_support")})
     # remapdis can borrow a wet neighbour even when the coincident centre
     # lies on land or below the seafloor. Keep the native validity mask.
     y, x = field.dimensions[-2:]

@@ -185,15 +185,16 @@ def validate(root, model, products, coarse, rows):
         h = ds.o2_model_historical_filled.values[0].astype(float)*1000
         d = ds.o2_filled.values[0].astype(float)*1000
         missing = np.isnan(ds.o2.values[0])
+        unsupported = ds.o2_change_source.values[0] == -1
         depth = base.depth.values
         coords = {k: base[k].values for k in ("lat", "lon")}
     np.testing.assert_array_equal(np.isnan(h), np.isnan(d))
     wet = np.isfinite(b)
-    require(np.isfinite(d[wet]).all(), f"{model}: unfilled wet change")
+    np.testing.assert_array_equal(np.isnan(d[wet]), unsupported[wet])
     # Independent form limits absolute losses to the proportional loss.
     ratio = np.divide(b, h, out=np.ones_like(b), where=h > 0)
     expected = b + np.where(d < 0, d*np.minimum(1, ratio), d)
-    flag = np.where(wet, (d < 0) & (ratio < 1), np.nan)
+    flag = np.where(wet & ~unsupported, (d < 0) & (ratio < 1), np.nan)
     # Mirror only leading missing layers, never interior gaps or dry columns.
     first = wet.argmax(axis=0)
     for k in range(len(depth)):
@@ -213,7 +214,8 @@ def validate(root, model, products, coarse, rows):
         with xr.open_dataset(path) as ds:
             a, flags = ds.o2.values[0], ds[FLAG].values[0]
             require(ds.o2.units == "mmol m-3" and ds.o2.oxygen_scale_factor == 1000 and
-                    ds.o2.oxygen_transfer_method == "limited_fractional_decline", str(path))
+                    ds.o2.oxygen_transfer_method == "limited_fractional_decline" and
+                    ds.o2.oxygen_ensemble_support == "exclude_missing_change", str(path))
             np.testing.assert_array_equal(ds.depth, depth)
             for axis in coords:
                 np.testing.assert_allclose(ds[axis], coords[axis][::step], rtol=0, atol=1e-8)
@@ -240,7 +242,10 @@ def validate(root, model, products, coarse, rows):
                 rows.append(row)
     log = (work/"add.log").read_text().splitlines()
     counts = {line.split(":")[0].strip(): int(line.split(":")[1]) for line in log if line.startswith(
-        ("ANOMALY CELLS FILLED", "ANOMALY FORCE FILLED", "ANOMALY FALLBACK ZERO", "TOP LEVELS FILLED"))}
+        ("ANOMALY CELLS FILLED", "ANOMALY FORCE FILLED", "ANOMALY FALLBACK ZERO",
+         "OXYGEN NO DONOR", "TOP LEVELS FILLED"))}
+    require(counts["ANOMALY FALLBACK ZERO"] == 0, "Unexpected zero fallback")
+    require(counts["OXYGEN NO DONOR"] == unsupported.sum(), "Missing-change count mismatch")
     counts["UNPAIRED MODEL CELLS"] = unpaired
     return counts
 
@@ -257,14 +262,14 @@ def run(sb5, root, region=REGION, levels=50, *, support_pilot=False):
     rows, source_rows = [], []
     if support_pilot:
         import support
-        report["ensemble_policy"] = "exclude unreachable changes at all depths"
+    report["ensemble_policy"] = "exclude unreachable changes at all depths"
     for model in MODELS:
         t0 = time.monotonic()
         print("Starting", model, flush=True)
         products = downscale(root, model, fine, coarse, "remapdis")
         counts = validate(root, model, products, coarse, rows)
         if support_pilot:
-            support.filter_member(root, model, coarse, counts, source_rows)
+            support.compare_member(root, model, coarse, counts, source_rows)
             support.write_csv(root/"donors.csv", source_rows)
         report["models"][model] = dict(seconds=time.monotonic()-t0, padded_counts=counts)
         print(model, counts, flush=True)
@@ -280,7 +285,7 @@ def run(sb5, root, region=REGION, levels=50, *, support_pilot=False):
     report["elapsed_seconds"] = time.monotonic()-start
     report["max_rss_kib"] = {name: resource.getrusage(who).ru_maxrss/(1024 if sys.platform == "darwin" else 1)
                              for name, who in (("driver", resource.RUSAGE_SELF), ("largest_child", resource.RUSAGE_CHILDREN))}
-    report["review_fallback"] = any(m["padded_counts"]["ANOMALY FALLBACK ZERO"]
+    report["review_fallback"] = any(m["padded_counts"]["OXYGEN NO DONOR"]
                                     for m in report["models"].values())
     (root/"summary.json").write_text(json.dumps(report, indent=2))
     print("Checks complete. Review diagnostics in", root, flush=True)
@@ -290,7 +295,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--execute", action="store_true", help="requires a separate Slurm job")
     parser.add_argument("--support-pilot", action="store_true",
-                        help="exclude unsupported changes and audit shallow donors")
+                        help="compare with prior baseline carry-forward and audit shallow donors")
     args = parser.parse_args()
     if not args.execute:
         print(json.dumps(inventory(SB5, REGION), indent=2))

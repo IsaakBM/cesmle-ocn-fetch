@@ -440,14 +440,17 @@ class SafeguardTests(unittest.TestCase):
         ds.to_netcdf(delta)
         self.assertIn("manual scale", run(ANOMALY_SCALE_SPEC="o2:1000").stderr)
         self.assertIn("Manual bounds", run(OUTPUT_BOUNDS_SPEC="o2:0:").stderr)
-        for top, expected, flag in (("yes", 8, 1), ("no", 10, 0)):
+        for top, expected, flag in (("yes", 8, 1), ("no", np.nan, np.nan)):
             result = run(FILL_TOP_MISSING_ANOMALY=top)
             self.assertEqual(result.returncode, 0, result.stderr)
             path, = (self.root/"out").glob("*.nc")
             with xr.open_dataset(path) as out:
                 self.assertEqual(out.o2.oxygen_scale_factor, 1)
-                self.assertEqual(out.o2.values[0, 0, 0, 0], expected)
-                self.assertEqual(out.o2_fractional_applied.values[0, 0, 0, 0], flag)
+                self.assertEqual(out.o2.oxygen_ensemble_support, "exclude_missing_change")
+                np.testing.assert_equal(out.o2.values[0, 0, 0, 0], expected)
+                np.testing.assert_equal(out.o2_fractional_applied.values[0, 0, 0, 0], flag)
+                np.testing.assert_equal(out.o2.values[0, 1, 0, 0], 8)
+                np.testing.assert_equal(out.o2.isnull().values, out.o2_fractional_applied.isnull().values)
                 self.assertTrue(np.isnan(out.o2.values[..., 1, 1]).all())
         ds.o2_model_historical.values[0, 0, 0, 0] = 1
         ds.to_netcdf(delta)

@@ -14,7 +14,7 @@ import regional as r
 REGION = (-82, -80, -2, 0)
 
 
-def fixture(sb5):
+def fixture(sb5, *, extra_depth=False):
     for i, (relative, path, name, window, rate) in enumerate(r.sources(sb5)):
         path.parent.mkdir(parents=True, exist_ok=True)
         axes = r.axes(REGION, rate)
@@ -22,6 +22,8 @@ def fixture(sb5):
         lon = np.r_[axes["lon"][0]-1/rate, axes["lon"], axes["lon"][-1]+1/rate]+1e-12
         lat = np.r_[axes["lat"][0]-1/rate, axes["lat"], axes["lat"][-1]+1/rate]+1e-12
         depth = np.array([.494, 55., 318., 5700.], dtype="f4")
+        if extra_depth:
+            depth = np.insert(depth, 3, 2500.)
         units = "degrees_C" if name == "thetao" else ("mol m-3" if rate == 1 else "mmol m-3")
         data = np.full((1, len(depth), len(lat), len(lon)), 10., dtype="f4")
         if rate == 1:
@@ -74,27 +76,65 @@ class RegionalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, sb5 = Path(tmp)/"run", Path(tmp)/"data"
             root.mkdir()
-            fixture(sb5)
+            fixture(sb5, extra_depth=True)
             for relative, path, name, window, rate in r.sources(sb5):
                 with nc.Dataset(path, "r+") as ds:
                     a = ds[name]
                     if rate == 1:
                         a[:, 0] = np.ma.masked
+                        # Give the two deep contributors a complete shallow
+                        # layer. Otherwise a coastal column can legitimately
+                        # copy level 3 up to level 2, then seed lateral fills.
+                        if relative.startswith(("CNRM", "IPSL")):
+                            a[:, 1] = .1
                         # Only CNRM supports level 2, with a genuine zero change.
-                        a[:, 2] = .1 if relative.startswith("CNRM") else np.ma.masked
+                        a[:, 2] = 0. if relative.startswith("CNRM") else np.ma.masked
+                        # Exactly two contributors with different projections.
+                        if relative.startswith(("CNRM", "IPSL")):
+                            a[:, 3] = .1 if window == r.HIST or relative.startswith("CNRM") else .11
+                        else:
+                            a[:, 3] = np.ma.masked
                     else:
                         a[:, 0] = a[:, 1]
-                        a[:, 3] = a[:, 1]
-            r.run(sb5, root, REGION, 4, support_pilot=True)
+                        a[:, 4] = a[:, 1]
+            r.run(sb5, root, REGION, 5, support_pilot=True)
             for res in ("0p05", "0p25"):
                 with (root/f"comparison-{res}.csv").open() as f:
                     rows = list(csv.DictReader(f))
-                for row, n in zip(rows, (5, 5, 1, 0)):
+                for row, n in zip(rows, (5, 5, 1, 2, 0), strict=True):
                     self.assertGreater(int(row["wet"]), 0)
                     self.assertEqual(row["wet"], row[f"n{n}"])
+                folder = root/"products/future/ensemble"
+                for kind, minimum in (("model_count", 0), ("model_mean", 1), ("model_sd", 2)):
+                    path, = (folder/kind/r.SCENARIO/"o2"/r.WINDOW/res).glob("*.nc")
+                    with nc.Dataset(path) as ds:
+                        v = ds["model_count" if minimum == 0 else "o2"]
+                        self.assertEqual(v.oxygen_ensemble_support, "exclude_missing_change")
+                        self.assertEqual(v.minimum_contributing_models, minimum)
+                        if minimum:
+                            self.assertEqual(v[0, 4].count(), 0)
+                            self.assertEqual(v[0, 2].count() == 0, minimum == 2)
+                            if minimum == 1:
+                                np.testing.assert_allclose(v[0, 2].compressed(), 10.)
+                            expected = 15. if minimum == 1 else np.sqrt(50.)
+                            np.testing.assert_allclose(v[0, 3].compressed(), expected, atol=2e-5)
+            # The worker must not silently reuse an old count product.
+            r.ensemble(root, "0p25")
+            cached, = (folder/"model_count"/r.SCENARIO/"o2"/r.WINDOW/"0p25").glob("*.nc")
+            with nc.Dataset(cached, "r+") as ds:
+                ds["model_count"].delncattr("oxygen_ensemble_support")
+            with self.assertRaisesRegex(RuntimeError, "predates missing-change exclusion"):
+                r.ensemble(root, "0p25")
+            # Reject stale members even when the ensemble files already exist.
+            import support
+            member = support.member_file(root, r.MODELS[0], "0p05")
+            with nc.Dataset(member, "r+") as ds:
+                ds["o2"].delncattr("oxygen_ensemble_support")
+            with self.assertRaisesRegex(RuntimeError, "missing-change exclusion"):
+                r.ensemble(root, "0p05")
             with (root/"donors.csv").open() as f:
                 rows = list(csv.DictReader(f))
-            for row in rows[::4]:
+            for row in rows[::5]:
                 self.assertEqual(int(row["vertical"])+int(row["propagated"]), int(row["wet"]))
                 self.assertEqual(int(row["native_paired"]), 0)
                 self.assertEqual(int(row["direct"]), 0)

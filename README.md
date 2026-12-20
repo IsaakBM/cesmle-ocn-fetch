@@ -163,6 +163,14 @@ The model-count field is required because the reviewed UKESM chlorophyll mask
 can reduce the number of contributing models locally. A rejected UKESM cell
 remains missing; it is not converted to the baseline or a no-change value.
 
+On the oxygen correction branch, the [oxygen support rule](docs/oxygen_support_pilot.md)
+applies to each member before the final remap. The hindcast runner keeps its
+existing shallow, coastal and local fills. A genuine zero change contributes.
+Where no change is available, both projected oxygen and the fractional flag
+stay missing. The mean requires one contributing model and the sample SD
+requires two. Use the wet mask with the count to distinguish land from
+unsupported water.
+
 Current anomaly-add and baseline matrix:
 
 | Variable(s) | Source class | Model processing | Delta regrid | Trusted baseline for add | Native add grid | Coastal/wet-mask rule |
@@ -1899,9 +1907,10 @@ Methodological note:
   is enabled by default after that bounded fill. This is a deliberate
   force-complete fallback: any anomaly cells still missing inside the allowed
   GLORYS-plus-baseline domain are filled by local propagation from neighboring
-  already-repaired anomaly cells so the final future product keeps the same
-  coastal domain as the fixed hindcast baseline.
-- if local propagation still cannot find any connected anomaly donor,
+  already-repaired anomaly cells where possible.
+- for oxygen, a missing change after propagation stays missing. This exception
+  applies at every depth and prevents the hindcast from counting as a forecast.
+- for other variables, if propagation cannot find any connected anomaly donor,
   `COASTAL_FILL_COMPLETE_FALLBACK_VALUE=0` assigns a zero anomaly to the
   remaining allowed-domain cells. In the additive workflow this means the fixed
   hindcast baseline is carried forward unchanged at those cells.
@@ -2876,24 +2885,21 @@ assumptions that should be kept in mind when interpreting the outputs.
   Remaining GLORYS-wet baseline gaps are completed by local propagation from
   finite biogeochemistry baseline values, then by the nearest finite baseline
   donor if a GLORYS-wet cell is disconnected from local donors. Remaining
-  anomaly gaps can use a zero anomaly fallback only after local propagation
-  fails, which means carrying the fixed baseline forward unchanged.
+  anomaly gaps for variables other than oxygen can use a zero anomaly fallback
+  after local propagation fails, carrying the fixed baseline forward unchanged.
 
 - The current default coastal-fill method is distance-weighted interpolation.
   During a fill pass, donor values come from the original finite source field;
   newly filled cells are not reused as donors for other missing cells in that
   same pass.
 
-- For current IPCC/ESGF biogeochemistry, the anomaly fill then requires
-  complete coverage inside the allowed GLORYS-plus-baseline domain. Any anomaly
-  cells still missing after the bounded distance-weighted pass are filled by
-  local propagation from neighboring repaired anomaly cells. This is an
-  explicit coverage assumption so future products share the same coastal domain
-  as the fixed hindcast baseline.
+- For current IPCC/ESGF biogeochemistry, the anomaly fill then attempts
+  complete coverage inside the allowed GLORYS-plus-baseline domain. After
+  the bounded distance-weighted pass, local propagation can use neighboring
+  repaired anomaly cells as donors.
 
-- If no connected anomaly donor exists even after local propagation, the
-  current IPCC/ESGF biogeochemistry path assigns a zero anomaly. This carries
-  the fixed hindcast baseline forward unchanged at those cells.
+- If local propagation finds no connected donor, oxygen remains missing.
+  Other biogeochemical variables keep their existing fallback and QC rules.
 
 - The final absolute future field is not horizontally filled after addition.
   The two repaired inputs are the GLORYS-coast baseline product and the

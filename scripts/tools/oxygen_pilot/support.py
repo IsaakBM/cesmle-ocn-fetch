@@ -23,7 +23,7 @@ def member_file(root, model, res):
 
 
 def record_sources(root, model, counts, rows):
-    """Audit native donor levels before masking. Preserve the trace for later review."""
+    """Audit the worker against the source trace, including unsupported wet cells."""
     filled, = (root/model/"filled").glob("*.nc")
     trace = root/"products/support"
     trace.mkdir(parents=True, exist_ok=True)
@@ -46,7 +46,7 @@ def record_sources(root, model, counts, rows):
                                       fill_value=-999, zlib=True, complevel=1)
         variable.comment = ds[SOURCE].comment
         origin = ds[SOURCE][0].filled(-999)
-        assert (origin == -1).sum() == counts["ANOMALY FALLBACK ZERO"]
+        assert (origin == -1).sum() == counts["OXYGEN NO DONOR"]
         # The surface of the output itself can be filled from a deeper donor.
         # Copy its provenance as well, without converting a missing change into a 0.
         base_path = root/"o2.nc"
@@ -54,14 +54,19 @@ def record_sources(root, model, counts, rows):
             wet = np.isfinite(values(base["o2"], 0))
         first = wet.argmax(axis=0)
         core = np.s_[20:-20, 20:-20]
+        unsupported = np.zeros_like(wet)
         for k, z in enumerate(depth):
-            valid = np.isfinite(values(member["o2"], (0, k)))
+            # Use the original wet domain, including leading baseline gaps.
+            valid = wet[k] | (first > k)
             output_fill = valid & ~wet[k]
             if output_fill.any():
                 assert (first[output_fill] > k).all()
                 y, x = np.where(output_fill)
                 source = origin[first[y, x], y, x]
                 origin[k, y, x] = np.where((source == -3) | (source == -4), first[y, x], source)
+            np.testing.assert_array_equal(np.isfinite(values(member["o2"], (0, k))),
+                                          valid & (origin[k] != -1))
+            unsupported[k] = valid & (origin[k] == -1)
             variable[k] = np.ma.array(origin[k], mask=~valid)
             code = origin[k][core]
             keep = valid[core]
@@ -72,7 +77,9 @@ def record_sources(root, model, counts, rows):
             vertical = (code >= 0) & keep
             for j in np.unique(code[vertical]):
                 assert j > k
-                choose = (code == j) & keep
+                # Final output fills borrow the corrected value, not D and H.
+                # Their values are checked separately in regional.validate.
+                choose = (code == j) & keep & ~output_fill[core]
                 for field in ("o2_filled", "o2_model_historical_filled"):
                     a = values(ds[field], (0, k))[core][choose]
                     b = values(ds[field], (0, int(j)))[core][choose]
@@ -95,35 +102,36 @@ def record_sources(root, model, counts, rows):
                              donor_gt30m=int((donors > 30).sum())))
             assert sum(rows[-1][key] for key in ("direct", "coastal", "propagated", "unsupported",
                                                "vertical")) == keep.sum()
-    return origin == -1
+    return unsupported
 
 
-def filter_member(root, model, coarse, counts, rows):
-    """Keep control data on scratch. Regrid supported values only, enforcing centre coverage."""
+def compare_member(root, model, coarse, counts, rows):
+    """Reconstruct the earlier baseline carry-forward only in scratch controls."""
     unsupported = record_sources(root, model, counts, rows)
-    native = member_file(root, model, "0p05")
-    quarter = member_file(root, model, "0p25")
-    for res, path in (("0p05", native), ("0p25", quarter)):
-        shutil.copyfile(path, root/model/f"control-{res}.nc")
-    with nc.Dataset(native, "r+") as ds:
-        for k in range(len(unsupported)):
-            if unsupported[k].any():
-                for name in ("o2", FLAG):
-                    a = values(ds[name], (0, k))
-                    ds[name][0, k] = np.ma.array(a, mask=np.isnan(a) | unsupported[k])
-        ds["o2"].ensemble_support = "Exclude missing-donor fallback, retain actual zero changes"
-    masked = root/model/"remap_supported.nc"
-    subprocess.run(["cdo", "-s", f"remapdis,{coarse}", f"-selname,o2,{FLAG}", native, masked],
+    native = root/model/"control-0p05.nc"
+    quarter = root/model/"control-0p25.nc"
+    shutil.copyfile(member_file(root, model, "0p05"), native)
+    with nc.Dataset(native, "r+") as ds, nc.Dataset(root/"o2.nc") as base:
+        b = values(base["o2"], 0)
+        first = np.isfinite(b).argmax(axis=0)
+        for k, missing in enumerate(unsupported):
+            if not missing.any():
+                continue
+            y, x = np.where(missing)
+            a = values(ds["o2"], (0, k))
+            flags = values(ds[FLAG], (0, k))
+            # The old final fill copied the first wet baseline when that
+            # donor itself lacked a change. Other missing cells stay dry.
+            a[y, x] = b[np.maximum(k, first[y, x]), y, x]
+            assert np.isfinite(a[y, x]).all()
+            flags[y, x] = 0
+            ds["o2"][0, k] = np.ma.masked_invalid(a)
+            ds[FLAG][0, k] = np.ma.masked_invalid(flags)
+        ds["o2"].oxygen_ensemble_support = "control_carry_forward"
+    subprocess.run(["cdo", "-s", f"remapdis,{coarse}", f"-selname,o2,{FLAG}", native, quarter],
                    check=True)
-    with nc.Dataset(native) as fine, nc.Dataset(masked, "r+") as remap, nc.Dataset(quarter, "r+") as dest:
+    with nc.Dataset(native) as fine, nc.Dataset(quarter, "r+") as remap:
         restore_output(fine, remap)
-        for k in range(len(unsupported)):
-            for name in ("o2", FLAG):
-                a = values(remap[name], (0, k))
-                dest[name][0, k] = np.ma.masked_invalid(a)
-            np.testing.assert_array_equal(np.isfinite(values(dest["o2"], (0, k))),
-                                          np.isfinite(values(fine["o2"], (0, k)))[::5, ::5])
-        dest["o2"].ensemble_support = "Remap supported donors only and require a supported centre"
 
 
 def write_csv(path, rows):

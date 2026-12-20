@@ -1,5 +1,7 @@
 # Five-model oxygen correction pilot
 
+[Historical validation results and scorecard](oxygen_historical_validation.md)
+
 **Decision as of 20 December 2026** · Convert the oxygen change once before addition. Keep both negative-value treatments experimental. Validate the limited decline against independent profiles and use the flagged zero floor as the comparison. Neither the production worker nor its defaults have changed. No rebuild was launched.
 
 [Open the local interactive comparison](../cache/oxygen_pilot/comparison.html) after generating it with the commands below. Select a site, season and depth to inspect each model, the mean and the sample standard deviation (SD).

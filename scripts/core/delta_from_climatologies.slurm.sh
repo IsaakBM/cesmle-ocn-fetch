@@ -37,6 +37,8 @@ set -euo pipefail
 # the helper; scientific delta execution below is reserved for direct runs.
 climatology_pair_batch() {
   python3 - "$@" <<'PY_DELTA_BATCH'
+from contextlib import ExitStack
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -70,6 +72,11 @@ if addition and env.get('COASTAL_MASK_FILE'):
 if period_field and any(placeholder not in env[key] for key in input_keys):
     raise SystemExit(f'ERROR: {mode.title()} input templates must contain {placeholder}')
 
+def signatures_of(paths):
+    # Detect replacement even if the replacement preserves length and mtime.
+    return [(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) for st in (p.stat() for p in paths)]
+
+
 pairs = []
 for token in tokens:
     paths = [Path(env[key].replace(placeholder, token)).resolve() for key in input_keys]
@@ -101,7 +108,8 @@ for token in tokens:
                     matches = (getattr(ds, 'climatology_season', '') == token
                                and int(getattr(ds, 'climatology_season_years', 0)) == years
                                and bool(getattr(ds, 'climatology_weighting', '')))
-                if (getattr(ds, 'climatology_product_type', '') != mode or not matches
+                other_period = 'climatology_season' if mode == 'monthly' else 'climatology_month'
+                if (hasattr(ds, other_period) or getattr(ds, 'climatology_product_type', '') != mode or not matches
                         or int(getattr(ds, 'climatology_selected_timesteps', 0)) != count):
                     raise SystemExit(f'ERROR: {mode.title()} product/{period_field}/count mismatch: {path}')
                 start = dt.datetime(start_year, first_month, 1)
@@ -121,7 +129,7 @@ for token in tokens:
                 midpoint = start + dt.timedelta(days=(end - start).days // 2)
                 np.testing.assert_allclose(time[:], nc.date2num([midpoint], time.units, time.calendar),
                                            rtol=0, atol=1e-8)
-    signatures = [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
+    signatures = signatures_of(paths)
     pairs.append((token, paths, signatures, future_dates))
 
 out = Path(env['OUT_DIR']).resolve()
@@ -169,6 +177,9 @@ def validate_period_product(path, baseline, future, mask_source=None):
         for key in keys:
             if str(getattr(result, key, '')) != str(getattr(reference, key, '')):
                 raise ValueError(f'{mode.title()} output metadata mismatch: {key}: {path}')
+        if any(k == 'time_bounds' or k.startswith(('climatology_bnds', 'time_bnds_'))
+               for k in result.variables):
+            raise ValueError(f'Detached climatology bounds in {path}')
         time, bounds = result.variables['time'], result.variables['time_bnds']
         ref_time, ref_bounds = reference.variables['time'], reference.variables['time_bnds']
         if (time.shape != (1,) or bounds.shape != (1, 2) or time.climatology != 'time_bnds'
@@ -210,7 +221,7 @@ def validate_period_product(path, baseline, future, mask_source=None):
 
 try:
     for token, paths, signatures, future_dates in pairs:
-        if signatures != [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]:
+        if signatures != signatures_of(paths):
             raise SystemExit('ERROR: Delta sources changed after preflight')
         # Include the high-resolution target and QC/remapping intermediates in
         # a conservative per-pair space estimate. Never hold twelve HD fields.
@@ -234,7 +245,7 @@ try:
             if not target_cells:
                 raise SystemExit('ERROR: Cannot estimate target grid size for scratch')
             cells = max(cells, target_cells * levels)
-        required = sum(p.stat().st_size for p in paths) + cells * 8 * 8 + 10 * 1024**3
+        required = cells * 8 * 8 + 10 * 1024**3
         available = shutil.disk_usage(root).free
         print(f'[SPACE] required={required} available={available}', flush=True)
         if available < required:
@@ -247,10 +258,9 @@ try:
                            REGRID_OUT_DIR=str(work/'regrid'), TMP_DIR=str(work/'tmp'),
                            OUT_PREFIX=env['OUT_PREFIX'] + (f'_{period_field}_{token}' if token else ''))
             for role, path in zip(('BASELINE', 'FUTURE', 'MASK'), paths):
-                destination = work / f'{role.lower()}.nc'
-                print(f'[COPY IN] {path}', flush=True)
-                run(['rsync', '-t', '--', str(path), str(destination)])
-                job_env[f'{role}_FILE'] = str(destination)
+                # The workers open source NetCDFs read-only. Only intermediates
+                # and new products need space in the private workspace.
+                job_env[f'{role}_FILE'] = str(path)
                 job_env[f'DELTA_{role}_SOURCE'] = str(path)
             if addition:
                 job_env.update(ADD_SCRATCH_ROOT='', ADD_MONTH=job_env['DELTA_MONTH'],
@@ -272,7 +282,7 @@ try:
                 job_env['GRIDFILE'] = str(work/'grid.txt')
             print(f'[CALCULATE] {period_field or "window"}={token or "whole"}', flush=True)
             run(['bash', sys.argv[1]], env=job_env)
-            if signatures != [(p.stat().st_size, p.stat().st_mtime_ns) for p in paths]:
+            if signatures != signatures_of(paths):
                 raise SystemExit('ERROR: Delta sources changed during calculation')
             destinations = [(work/'native', out)]
             if env['REGRID_DELTA'] == 'yes':
@@ -285,19 +295,36 @@ try:
                 product = products[0]
                 validate_period_product(product, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
                 products_to_publish.append((product, destination_dir))
-            for product, destination_dir in products_to_publish:
-                destination_dir.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(prefix='.delta_publish_', dir=destination_dir) as publish:
+            # Stage both grids before replacing either accepted product. A
+            # rename avoids a second full write unless scratch is on another mount.
+            with ExitStack() as stack:
+                ready = []
+                for product, destination_dir in products_to_publish:
+                    destination_dir.mkdir(parents=True, exist_ok=True)
+                    publish = stack.enter_context(tempfile.TemporaryDirectory(
+                        prefix='.delta_publish_', dir=destination_dir))
                     staged = Path(publish)/product.name
-                    run(['rsync', '-t', '--', str(product), str(staged)])
-                    if staged.stat().st_size != product.stat().st_size:
+                    size = product.stat().st_size
+                    with nc.Dataset(product) as original:
+                        shape = original.variables[env['VAR']].shape
+                    try:
+                        os.replace(product, staged)
+                    except OSError as exc:
+                        if exc.errno != errno.EXDEV:
+                            raise
+                        run(['rsync', '-t', '--', str(product), str(staged)])
+                    if staged.stat().st_size != size:
                         raise SystemExit('ERROR: Delta copy-back size mismatch')
-                    with nc.Dataset(staged) as ds, nc.Dataset(product) as original:
-                        if ds.variables[env['VAR']].shape != original.variables[env['VAR']].shape:
+                    with nc.Dataset(staged) as ds:
+                        if ds.variables[env['VAR']].shape != shape:
                             raise SystemExit('ERROR: Delta copy-back shape mismatch')
                     validate_period_product(staged, paths[0], paths[1], paths[2] if len(paths) == 3 else None)
-                    os.replace(staged, destination_dir/product.name)
-                print(f'[PUBLISHED] {destination_dir/product.name}', flush=True)
+                    ready.append((staged, destination_dir/product.name))
+                if signatures != signatures_of(paths):
+                    raise SystemExit('ERROR: Delta sources changed during staging')
+                for staged, destination in ready:
+                    os.replace(staged, destination)
+                    print(f'[PUBLISHED] {destination}', flush=True)
 finally:
     lock.rmdir()
 print(f'All {len(pairs)} delta pairs completed for VAR={env["VAR"]}', flush=True)
@@ -568,7 +595,7 @@ with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
     if 'time' in source.variables and 'climatology' in source.variables['time'].ncattrs():
         time = source.variables['time']
         bound_name = time.climatology
-        if month or season:
+        if bound_name == 'time_bnds':
             dest_time = out.variables.get('time')
             old_bounds = getattr(dest_time, 'climatology', getattr(dest_time, 'bounds', ''))
             if (bound_name not in out.variables and old_bounds in out.variables
@@ -593,6 +620,21 @@ with nc.Dataset(future) as source, nc.Dataset(path, 'r+') as out:
                 dest.delncattr('bounds')
             dest.setncatts({attr: src.getncattr(attr) for attr in src.ncattrs() if attr != '_FillValue'})
             dest[:] = src[:]
+        # Older whole-window files encoded time relative to the midpoint
+        # and bounds relative to January 1. Keep both dates, using one origin.
+        if not (month or season):
+            bounds = source.variables[bound_name]
+            units = getattr(bounds, 'units', time.units)
+            calendar = getattr(time, 'calendar', 'standard')
+            if getattr(bounds, 'calendar', calendar) != calendar:
+                raise ValueError('Inconsistent whole-window time and bounds calendars')
+            midpoint = time[:]
+            if time.units != units:
+                midpoint = nc.date2num(nc.num2date(midpoint, time.units, calendar), units, calendar)
+            for name in ('time', bound_name):
+                out.variables[name].setncatts(dict(units=units, calendar=calendar))
+            out.variables['time'][:] = midpoint
+            np.testing.assert_array_equal(out.variables['time'][:], midpoint)
         if month:
             decoded = nc.num2date(out.variables['time'][:], time.units, time.calendar)[0]
             if decoded.month != int(month):
@@ -754,7 +796,13 @@ with xr.open_dataset(baseline_file) as ds_base, xr.open_dataset(future_file) as 
     print(f"LOG RATIO NO-CHANGE CELLS: {int(no_change.sum())}")
     print(f"LOG RATIO MISSING CELLS  : {int(missing.sum())}")
 
-    ds_out = ds_future.copy(deep=True)
+    # Keep the referenced time record. Drop unused CDO aliases before
+    # writing the log-ratio product, including numbered copies.
+    time_attrs = ds_future.time.attrs if "time" in ds_future else {}
+    linked = time_attrs.get("climatology", time_attrs.get("bounds"))
+    aliases = [k for k in ds_future.variables if k != linked and
+               (k == "time_bounds" or k.startswith(("climatology_bnds", "time_bnds_")))]
+    ds_out = ds_future.drop_vars(aliases).copy(deep=True)
     ds_out[future_var] = da_delta
     ds_out[qc_mask_name] = da_qc_mask
     ds_out.attrs = ds_future.attrs.copy()

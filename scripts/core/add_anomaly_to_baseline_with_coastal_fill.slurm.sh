@@ -399,10 +399,10 @@ with Dataset(source_path) as source, Dataset(destination_path, "r+") as destinat
             f"{source_bounds_name!r}: {source_path}"
         )
     period_product = getattr(source, 'climatology_product_type', '') in ('monthly', 'seasonal')
-    if period_product:
-        if source_bounds_name != 'time_bnds':
-            raise ValueError('Climatology source must use canonical time_bnds')
-        previous_bounds_name = destination_bounds_name
+    if period_product and source_bounds_name != 'time_bnds':
+        raise ValueError('Climatology source must use canonical time_bnds')
+    if source_bounds_name == 'time_bnds':
+        previous_bounds_name = destination_bounds_name or getattr(destination_time, 'bounds', '')
         destination_bounds_name = 'time_bnds'
         if (destination_bounds_name not in destination.variables and previous_bounds_name
                 and previous_bounds_name in destination.variables):
@@ -627,6 +627,32 @@ def parse_anomaly_scale(spec, var_name):
         return float(scale_text)
     return 1.0
 
+def fill_top_columns(flat, anchor, flags=None):
+    """Copy the first supported donor upwards without bridging a missing change."""
+    unseen = np.ones(flat.shape[1], dtype=bool)
+    count, first = 0, None
+    for k, row in enumerate(anchor):
+        new = unseen & np.isfinite(row)
+        if not new.any():
+            continue
+        if first is None:
+            first = k
+        # Mark the baseline boundary even when there is no projection here.
+        unseen[new] = False
+        if not k:
+            continue
+        cols = np.flatnonzero(new & np.isfinite(flat[k]))
+        if not cols.size:
+            continue
+        for level in range(k):
+            dest = cols[~np.isfinite(flat[level, cols])]
+            flat[level, dest] = flat[k, dest]
+            if flags is not None:
+                flags[level, dest] = flags[k, dest]
+            count += dest.size
+    return count, first
+
+
 def set_climatology_time(ds, start_text, end_text):
     if not start_text and not end_text:
         return ds
@@ -640,33 +666,24 @@ def set_climatology_time(ds, start_text, end_text):
             f"OUTPUT_TIME_END is before OUTPUT_TIME_START: {start_text} > {end_text}"
         )
 
-    midpoint = start + (end - start) // 2
-    time_values = np.array([midpoint], dtype="datetime64[ns]")
-    bnds_values = np.array([[start, end]], dtype="datetime64[ns]")
-
-    out = ds.copy()
-    if "time" in out.dims:
-        if out.sizes["time"] != 1:
-            raise ValueError(
-                f"Cannot stamp climatology time on output with time size {out.sizes['time']}; "
-                "expected a singleton climatology time dimension"
-            )
-        out = out.assign_coords(time=("time", time_values))
-    else:
-        out = out.expand_dims(time=time_values)
-
-    time_attrs = dict(out["time"].attrs)
-    time_attrs.update({
-        "long_name": "climatology time",
-        "climatology": "time_bnds",
-    })
-    out["time"].attrs = time_attrs
-    out["time_bnds"] = xr.DataArray(
-        bnds_values,
-        coords={"time": out["time"], "bnds": [0, 1]},
-        dims=("time", "bnds"),
-        name="time_bnds",
-    )
+    # Use the same day origin for both variables. Otherwise xarray can
+    # choose the midpoint for time and the first day for its bounds.
+    days = int((end - start) / np.timedelta64(1, "D"))
+    units = dict(units=f"days since {start} 00:00:00", calendar="proleptic_gregorian")
+    if "time" in ds.dims and ds.sizes["time"] != 1:
+        raise ValueError(f"Expected singleton climatology time, got {ds.sizes['time']}")
+    if "time" not in ds.dims:
+        ds = ds.expand_dims("time")
+    # The baseline may contain detached historical bounds from CDO.
+    stale = [k for k in ds.variables if k in ("time_bnds", "time_bounds")
+             or k.startswith(("climatology_bnds", "time_bnds_"))]
+    out = ds.drop_vars(stale).assign_coords(time=("time", [float(days // 2)]))
+    out.time.attrs = dict(units, standard_name="time", long_name="climatology time",
+                          axis="T", climatology="time_bnds")
+    out["time_bnds"] = (("time", "bnds"), np.array([[0., days]]), units)
+    # The hindcast may span fewer years than the projection. Its period
+    # labels and timestep count must never describe the future product.
+    out.attrs = {k: v for k, v in out.attrs.items() if not k.startswith("climatology_")}
     out.attrs["climatology_window_start"] = start_text
     out.attrs["climatology_window_end"] = end_text
     out.attrs["climatology_time_policy"] = (
@@ -1262,32 +1279,11 @@ if fill_top_missing:
         if oxygen:
             flat_flags = flag.transpose(*transposed.dims).values.reshape(flat.shape)
 
-        first_valid_indices = np.full(flat.shape[1], -1, dtype=int)
-
-        # Keep the original top-fill boundary. Before exclusion, a wet cell
-        # without a change carried the baseline. Never skip past such a cell
-        # to borrow a deeper projection, or use it to supply shallower levels.
         anchor = flat
         if oxygen and oxygen_no_donor:
             anchor = da_base_filled.transpose(*transposed.dims).values.reshape(flat.shape)
-        for col in range(flat.shape[1]):
-            valid = np.where(np.isfinite(anchor[:, col]))[0]
-            if valid.size > 0:
-                first_valid_indices[col] = int(valid[0])
-
-        for col in range(flat.shape[1]):
-            donor_idx = first_valid_indices[col]
-            if donor_idx <= 0:
-                continue
-            donor_val = flat[donor_idx, col]
-            if not np.isfinite(donor_val):
-                continue
-            for idx in range(donor_idx):
-                if not np.isfinite(flat[idx, col]):
-                    flat[idx, col] = donor_val
-                    if oxygen:
-                        flat_flags[idx, col] = flat_flags[donor_idx, col]
-                    filled_top_count += 1
+        filled_top_count, first_valid_index = fill_top_columns(
+            flat, anchor, flat_flags if oxygen else None)
 
         if oxygen:
             flag = xr.DataArray(flat_flags.reshape(arr.shape), dims=transposed.dims).transpose(*da_base.dims)
@@ -1299,10 +1295,6 @@ if fill_top_missing:
             attrs=da_out.attrs,
             name=da_out.name,
         ).transpose(*da_base.dims)
-
-        valid_indices = first_valid_indices[first_valid_indices >= 0]
-        if valid_indices.size > 0:
-            first_valid_index = int(valid_indices.min())
 
 # Reapply the categorical scientific QC mask after all operational gap filling.
 # Ordinary coastline/model-mask gaps may be filled, but factor-rejected cells
@@ -1337,6 +1329,10 @@ da_out.attrs.update(output_attrs)
 ds_out = ds_base.copy()
 ds_out[base_var] = da_out
 ds_out = set_climatology_time(ds_out, output_time_start, output_time_end)
+if (output_time_start and ds_anom.attrs.get("climatology_window_start") == output_time_start
+        and ds_anom.attrs.get("climatology_window_end") == output_time_end
+        and "climatology_selected_timesteps" in ds_anom.attrs):
+    ds_out.attrs["climatology_selected_timesteps"] = ds_anom.attrs["climatology_selected_timesteps"]
 if "${ADD_MONTH}${ADD_SEASON}":
     # The baseline spans historical years; the final product represents the
     # future named month or season. Carry its product/count metadata from the anomaly.
@@ -1418,6 +1414,9 @@ print(f"OUTPUT BELOW CLIPPED  : {bounded_below_count}")
 print(f"OUTPUT ABOVE CLIPPED  : {bounded_above_count}")
 
 if write_native:
+    if output_time_start:
+        for name in ("time", "time_bnds"):
+            encoding[name] = {"_FillValue": None}
     ds_out.to_netcdf(tmp_native, format="NETCDF4", encoding=encoding)
 
 if write_filled_anom:

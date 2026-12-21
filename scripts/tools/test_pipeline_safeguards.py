@@ -47,6 +47,9 @@ class SafeguardTests(unittest.TestCase):
         with xr.open_dataset(path, decode_times=False) as raw:
             self.assertEqual(raw.time.attrs['climatology'], 'time_bnds')
             self.assertIn('time_bnds', raw.variables)
+            self.assertNotIn('bounds', raw.time.attrs)
+            self.assertFalse([k for k in raw.variables if k == 'time_bounds' or
+                              k.startswith(('climatology_bnds', 'time_bnds_'))])
             self.assertEqual(raw.time_bnds.dims, ('time', 'bnds'))
             self.assertEqual(raw.time_bnds.shape, (1, 2))
             self.assertEqual(raw.time.attrs['units'], raw.time_bnds.attrs['units'])
@@ -418,6 +421,157 @@ class SafeguardTests(unittest.TestCase):
                     self.assertEqual(int(ds.attrs['climatology_season_years']), 9)
         self.assertFalse(list(scratch.iterdir()))
 
+    def test_top_fill_matches_scalar_reference(self):
+        # Compare with the original column-wise worker including its diagnostics.
+        text = ADD.read_text()
+        scope = {'np': np}
+        exec(text[text.index('def fill_top_columns('):text.index('def set_climatology_time(')], scope)
+        fill = scope['fill_top_columns']
+        rng = np.random.default_rng(21)
+        for oxygen in (False, True):
+            for depth in (1, 6, 50):
+                values = rng.normal(size=(depth, 257))
+                values[rng.random(values.shape) < .65] = np.nan
+                values[:, 0] = np.nan
+                values[:, 1] = np.nan
+                values[-1, 1] = 0.0
+                anchor = values.copy() if oxygen else values
+                flags = np.where(np.isfinite(values), rng.integers(2, size=values.shape), np.nan)
+                if oxygen and depth > 1:
+                    # An unsupported wet level blocks a deeper donor, even
+                    # when the level above the boundary is dry.
+                    anchor[-2, 1] = 1.
+                    anchor[:, 2] = np.nan
+                    anchor[-1, 2] = values[-1, 2] = 8.
+                    flags[-1, 2] = 1.
+                reference, expected_flags = values.copy(), flags.copy()
+                first, count = depth, 0
+                for col in range(values.shape[1]):
+                    donors = np.flatnonzero(np.isfinite(anchor[:, col]))
+                    if not len(donors):
+                        continue
+                    donor = donors[0]
+                    first = min(first, donor)
+                    if not np.isfinite(reference[donor, col]):
+                        continue
+                    for level in range(donor):
+                        if not np.isfinite(reference[level, col]):
+                            reference[level, col] = reference[donor, col]
+                            if oxygen:
+                                expected_flags[level, col] = flags[donor, col]
+                            count += 1
+                self.assertEqual(fill(values, anchor, flags if oxygen else None),
+                                 (count, None if first == depth else first))
+                self.assertEqual(values.tobytes(), reference.tobytes())
+                self.assertEqual(flags.tobytes(), expected_flags.tobytes())
+        dry = np.full((5, 9), np.nan)
+        self.assertEqual(fill(dry, dry), (0, None))
+
+    def test_whole_delta_normalizes_different_time_origins(self):
+        import netCDF4 as nc
+        grid = self.root/'target.txt'
+        grid.write_text('gridtype = lonlat\nxsize = 2\nysize = 2\nxfirst = 0\nxinc = 2\nyfirst = -1\nyinc = 2\n')
+        base, future = self.root/'base.nc', self.root/'future.nc'
+        self.field(1.).to_netcdf(base)
+        self.field(3., '2095-07-02').to_netcdf(future)
+        with nc.Dataset(future, 'r+') as ds:
+            ds.createDimension('bnds', 2)
+            ds['time'].climatology = 'time_bnds'
+            bounds = ds.createVariable('time_bnds', 'f8', ('time', 'bnds'))
+            bounds.setncatts(dict(units='days since 2090-01-01', calendar='proleptic_gregorian'))
+            bounds[:] = [[0, 4016]]
+        for mode in ('additive', 'log_ratio'):
+            result = self.run_script(
+                DELTA, VAR='thetao', BASELINE_FILE=str(base), FUTURE_FILE=str(future),
+                DELTA_MODE=mode, REGRID_DELTA='yes', GRIDFILE=str(grid), METHOD='remapnn',
+                OUT_DIR=str(self.root/'native'), REGRID_OUT_DIR=str(self.root/'coarse'))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for folder in ('native', 'coarse'):
+                path, = (self.root/folder).glob('*.nc')
+                self.assert_climatology_time(path, 7, '2090-01-01', '2100-12-31')
+                with xr.open_dataset(path) as ds:
+                    self.assertEqual(ds.time.values[0], np.datetime64('2095-07-02'))
+                    np.testing.assert_allclose(ds.thetao, 2. if mode == 'additive' else np.log(3.))
+
+    def test_whole_oxygen_native_and_coarse_dates(self):
+        grid = self.root/'coarse.txt'
+        grid.write_text('gridtype = lonlat\nxsize = 2\nysize = 2\nxfirst = 0\nxinc = 2\nyfirst = -1\nyinc = 2\n')
+        base = self.field(20.).rename('o2').to_dataset()
+        base.o2.attrs['units'] = 'mmol m-3'
+        base.attrs.update(climatology_selected_timesteps=108, climatology_month=1)
+        base['climatology_bnds'] = (('time', 'bnds'), [[0., 3286.]])
+        base['time_bnds_2'] = (('time', 'bnds'), [[10., 20.]])
+        base.to_netcdf(self.root/'base.nc')
+        delta = self.field(-.01).rename('o2').to_dataset()
+        delta.o2.attrs['units'] = 'mol m-3'
+        delta['o2_model_historical'] = xr.full_like(delta.o2, .1)
+        delta.attrs.update(climatology_selected_timesteps=132, climatology_window_start='2090-01-01',
+                           climatology_window_end='2100-12-31')
+        delta.to_netcdf(self.root/'delta.nc')
+        for first, last in [(2030, 2040), (2050, 2060), (2090, 2100)]:
+            start, end = f'{first}-01-01', f'{last}-12-31'
+            result = self.run_script(
+                ADD, VAR='o2', BASELINE_FILE=str(self.root/'base.nc'),
+                ANOMALY_FILE=str(self.root/'delta.nc'), OUT_DIR=str(self.root/'native'),
+                OUT_PREFIX='fixture', FUTURE_TAG=f'{first}-{last}', BASELINE_TAG='2006-2014',
+                OUTPUT_TIME_START=start, OUTPUT_TIME_END=end, REGRID_OUTPUT='yes',
+                REGRID_GRIDFILE=str(grid), REGRID_METHOD='remapnn',
+                REGRID_OUT_DIR=str(self.root/'coarse'), ADD_SCRATCH_ROOT=str(self.root/'work'))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for folder in ('native', 'coarse'):
+                path, = (self.root/folder).glob(f'*{first}-{last}*.nc')
+                self.assert_climatology_time(path, 7, start, end)
+                with xr.open_dataset(path) as ds:
+                    np.testing.assert_allclose(ds.o2, 18.)
+                    np.testing.assert_array_equal(ds.o2_fractional_applied, 1.)
+                    self.assertEqual(ds.climatology_window_start, start)
+                    self.assertEqual(ds.climatology_window_end, end)
+                    self.assertNotIn('climatology_month', ds.attrs)
+                    self.assertEqual(ds.attrs.get('climatology_selected_timesteps'),
+                                     132 if first == 2090 else None)
+
+    def test_monthly_oxygen_deltas_and_members(self):
+        import calendar
+        import netCDF4 as nc
+
+        settings = self.monthly_delta_fixture('o2')
+        for month in range(1, 13):
+            for role in ('baseline', 'future', 'trusted'):
+                path = self.root/f'{role}_{month:02d}.nc'
+                if role == 'trusted':
+                    path.write_bytes((self.root/f'baseline_{month:02d}.nc').read_bytes())
+                with nc.Dataset(path, 'r+') as ds:
+                    ds['o2'].units = 'mmol m-3' if role == 'trusted' else 'mol m-3'
+                    ds['o2'][:] = dict(baseline=.1, future=month * .005, trusted=20.)[role]
+                    if role != 'trusted':  # The trusted fixture copied the historical alias.
+                        ds.createVariable('climatology_bnds', 'f8', ('time', 'bnds'))[:] = [[10, 20]]
+        sources = {p: p.read_bytes() for p in self.root.glob('*.nc')}
+        result = self.run_script(DELTA, **settings, METHOD='remapnn')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_script(
+            ADD, VAR='o2', BASELINE_TAG='2006-2014', FUTURE_TAG='2050-2058',
+            CLIMATOLOGY_MODE='monthly', ADD_SCRATCH_ROOT=settings['DELTA_SCRATCH_ROOT'],
+            BASELINE_FILE=str(self.root/'trusted_{month}.nc'),
+            ANOMALY_FILE=str(self.root/'regrid/fixture_month_{month}_delta_2050-2058_minus_2006-2014_grid_fixture.nc'),
+            OUT_DIR=str(self.root/'fine'), REGRID_OUTPUT='yes', REGRID_METHOD='remapnn',
+            REGRID_GRIDFILE=settings['GRIDFILE'], REGRID_OUT_DIR=str(self.root/'coarse'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for folder in ('native', 'regrid', 'fine', 'coarse'):
+            for month in range(1, 13):
+                path, = (self.root/folder).glob(f'*_month_{month:02d}_*.nc')
+                self.assert_climatology_time(path, month, f'2050-{month:02d}-01',
+                                             f'2058-{month:02d}-{calendar.monthrange(2058, month)[1]}')
+                with xr.open_dataset(path) as ds:
+                    self.assertEqual(ds.climatology_month, month)
+                    if folder in ('native', 'regrid'):
+                        np.testing.assert_allclose(ds.o2_model_historical, .1)
+                        np.testing.assert_allclose(ds.o2, month * .005 - .1)
+                    else:
+                        np.testing.assert_allclose(ds.o2, month, rtol=1e-6)
+                        np.testing.assert_array_equal(ds.o2_fractional_applied, 1.)
+        for path, data in sources.items():
+            self.assertEqual(path.read_bytes(), data)
+
     def test_oxygen_guards_and_top_fill(self):
         baseline, delta = self.root/"base.nc", self.root/"delta.nc"
         b = self.field(10.).rename("o2")
@@ -610,7 +764,7 @@ class SafeguardTests(unittest.TestCase):
         with netCDF4.Dataset(destination) as ds:
             self.assertEqual(ds.variables['time_bnds'].dtype, np.dtype('float64'))
             np.testing.assert_array_equal(ds.variables['time_bnds'][:], expected_bounds)
-        # Legacy whole-period products may keep CDO's renamed bounds variable.
+        # Whole-window remaps should also canonicalize CDO's renamed bounds.
         with netCDF4.Dataset(source, 'r+') as ds:
             ds.climatology_product_type = 'whole'
         make_destination()
@@ -619,8 +773,9 @@ class SafeguardTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         with netCDF4.Dataset(destination) as ds:
-            self.assertEqual(ds.variables['time'].climatology, 'climatology_bnds')
-            np.testing.assert_allclose(ds.variables['climatology_bnds'][:], expected_bounds)
+            self.assertEqual(ds.variables['time'].climatology, 'time_bnds')
+            self.assertNotIn('climatology_bnds', ds.variables)
+            np.testing.assert_allclose(ds.variables['time_bnds'][:], expected_bounds)
 
     def test_real_add_and_mismatch(self):
         base = self.root/'base.nc'; anomaly = self.root/'anomaly.nc'; out = self.root/'out'
@@ -2379,6 +2534,9 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
         self.corrupt_metadata = None
         self.corrupt_publication = False
         self.corrupt_regrid_metadata = False
+        self.cross_device = False
+        self.fail_second_grid = False
+        self.replace_source = False
 
     def run_batch(self, kind='delta'):
         import shutil
@@ -2481,6 +2639,23 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
             def wait(self):
                 return self.returncode
 
+        real_replace = os.replace
+
+        def replace(src, dst):
+            import errno
+            if '.delta_publish_' in str(dst):
+                if owner.fail_second_grid and Path(dst).parent.parent.name == 'regrid':
+                    raise PermissionError('Cannot stage second grid')
+                if owner.replace_source:
+                    # Preserve size and mtime. Only the inode identifies this change.
+                    original = owner.root/'future_01.nc'
+                    tmp = owner.root/'new.nc'
+                    shutil.copy2(original, tmp)
+                    real_replace(tmp, original)
+                if owner.cross_device:
+                    raise OSError(errno.EXDEV, 'Cross-device link')
+            return real_replace(src, dst)
+
         fake = types.SimpleNamespace(Dataset=Dataset, date2num=date2num)
         code = embedded(DELTA, 'PY_DELTA_BATCH')
         with mock.patch.dict(os.environ, self.env, clear=True), \
@@ -2488,21 +2663,58 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
                 mock.patch.object(sys, 'argv', ['python3', str(DELTA), kind]), \
                 mock.patch('subprocess.Popen', Process), \
                 mock.patch('shutil.disk_usage', return_value=types.SimpleNamespace(free=10**13)), \
+                mock.patch('os.replace', replace), \
                 mock.patch('signal.signal'):
             exec(compile(code, '<delta batch>', 'exec'), {})
 
     def test_twelve_pairs_publish_and_clean_scratch(self):
         self.run_batch()
         self.assertEqual(len(list((self.root/'out').glob('*.nc'))), 12)
-        self.assertEqual(sum(command[0] == 'bash' for command in self.calls), 12)
+        self.assertEqual([command[0] for command in self.calls], ['bash'] * 12)
+        for month, job in enumerate(self.jobs, 1):
+            for role in ('baseline', 'future'):
+                self.assertEqual(job[role.upper() + '_FILE'],
+                                 str((self.root/f'{role}_{month:02d}.nc').resolve()))
         self.assertFalse(list((self.root/'scratch').iterdir()))
         self.assertFalse(list((self.root/'out').glob('.*.lock')))
+
+    def test_cross_device_copies_only_outputs(self):
+        self.cross_device = True
+        self.run_batch()
+        copies = [cmd for cmd in self.calls if cmd[0] == 'rsync']
+        self.assertEqual(len(copies), 12)
+        self.assertTrue(all('.delta_publish_' in cmd[-1] for cmd in copies))
+        self.assertEqual(len(list((self.root/'out').glob('*.nc'))), 12)
+
+    def test_source_replaced_during_staging(self):
+        self.replace_source = True
+        with self.assertRaisesRegex(SystemExit, 'sources changed during staging'):
+            self.run_batch()
+        self.assertFalse(list((self.root/'out').iterdir()))
+
+    def test_staging_second_grid_failure_preserves_both_outputs(self):
+        grid = self.root/'grid.txt'
+        grid.write_text('gridsize = 4\n')
+        self.env.update(GRIDFILE=str(grid), REGRID_DELTA='yes')
+        accepted = []
+        for folder in ('out', 'regrid'):
+            path = self.root/folder/'fixture_month_01_delta_2050-2058_minus_2006-2014.nc'
+            path.parent.mkdir()
+            path.write_bytes(b'accepted')
+            accepted.append(path)
+        self.fail_second_grid = True
+        with self.assertRaisesRegex(PermissionError, 'second grid'):
+            self.run_batch()
+        for path in accepted:
+            self.assertEqual(path.read_bytes(), b'accepted')
+            self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertFalse(list((self.root/'scratch').iterdir()))
 
     def test_copy_back_failure_preserves_old_output_and_cleans(self):
         out = self.root/'out'; out.mkdir()
         accepted = out/'fixture_month_01_delta_2050-2058_minus_2006-2014.nc'
         accepted.write_bytes(b'accepted')
-        self.fail_copy = True
+        self.cross_device = self.fail_copy = True
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_batch()
         self.assertEqual(accepted.read_bytes(), b'accepted')
@@ -2541,7 +2753,7 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
         out = self.root/'out'; out.mkdir()
         accepted = out/'fixture_month_01_delta_2050-2058_minus_2006-2014.nc'
         accepted.write_bytes(b'accepted')
-        self.corrupt_publication = True
+        self.cross_device = self.corrupt_publication = True
         with self.assertRaisesRegex(ValueError, 'climatology_month'):
             self.run_batch()
         self.assertEqual(accepted.read_bytes(), b'accepted')
@@ -2588,6 +2800,15 @@ class MonthlyDeltaBatchTests(unittest.TestCase):
         self.assertEqual(accepted.read_bytes(), b'accepted')
         self.assertFalse(any('.delta_publish_' in command[-1] for command in self.calls))
         self.assertFalse(list((self.root/'scratch').iterdir()))
+
+    def test_conflicting_period_labels_rejected_before_calculation(self):
+        path = self.root/'future_12.nc'
+        data = json.loads(path.read_text())
+        data['climatology_season'] = 'DJF'
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(SystemExit, 'Monthly product/month/count mismatch'):
+            self.run_batch()
+        self.assertFalse(self.calls)
 
     def test_wrong_month_and_existing_lock_rejected(self):
         path = self.root/'future_12.nc'
@@ -2876,7 +3097,9 @@ class MonthlyAdditionBatchTests(unittest.TestCase):
             self.assertTrue(config['OUTPUT_TIME_END'].startswith(f'2058-{month:02d}-'))
             self.assertEqual(config['ADD_BASELINE_SOURCE'], str((self.root/f'baseline_{month:02d}.nc').resolve()))
             self.assertEqual(config['ADD_ANOMALY_SOURCE'], str((self.root/f'future_{month:02d}.nc').resolve()))
-            self.assertTrue(config['COASTAL_MASK_FILE'].endswith('/mask.nc'))
+            self.assertEqual(config['COASTAL_MASK_FILE'], config['ADD_COASTAL_MASK_SOURCE'])
+            self.assertEqual(config['BASELINE_FILE'], config['ADD_BASELINE_SOURCE'])
+            self.assertEqual(config['ANOMALY_FILE'], config['ADD_ANOMALY_SOURCE'])
             self.assertNotEqual(config['ANOMALY_GRIDFILE'], self.env['ANOMALY_GRIDFILE'])
             self.assertEqual(config['ADD_SCRATCH_ROOT'], '')
         self.assertEqual(len(list((self.root/'out').glob('*.nc'))), 12)

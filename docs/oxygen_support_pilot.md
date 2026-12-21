@@ -57,6 +57,16 @@ The offline regional tests cover zero, one, two and five contributing models on 
 
 Across the cached Peru and Ecuador checks, 16 projection and ensemble files and 10 historical test files matched the earlier supported values, fractional flags and masks exactly. The export checks decoded 64 rasters from the model sample and another 64 from a synthetic case with missing projections. These tests cover the integrated worker locally. The GRIT run below tested the earlier separate filtering step.
 
+## Local changes after the global trial
+
+The shared delta and downscaling batch worker reads the original NetCDF inputs in place. It checks device, inode, size and modification time before calculation, after calculation and before publication. Keep the inputs stable until the batch finishes. Intermediate files stay in private scratch. The worker stages each output beside its destination using a rename where possible and a checked copy across filesystems. When producing both grids, it finishes staging and checking both before replacing either file. Each final rename is atomic. An interruption between the two renames can leave mixed versions, so rerun that pair before building an ensemble.
+
+The final upward fill now scans one depth at a time across columns. The first finite baseline still defines the boundary for oxygen columns with an unsupported change. A missing projection at that boundary stops the search. A supported donor supplies both oxygen and its fractional flag. The upstream paired change and history fill is unchanged.
+
+New dated projections use a single time origin and calendar for `time` and `time_bnds` on both grids. The worker removes detached historical bounds and labels, takes period metadata from the future anomaly and preserves the original definition of DJF. For whole windows, a historical timestep count is discarded and the future count is carried over only when the dates match. Old files on GRIT require a separate rebuild or metadata repair.
+
+The local regression fixtures in [test_pipeline_safeguards.py](../scripts/tools/test_pipeline_safeguards.py) exercise whole windows, monthly and seasonal products, direct input reads, changes to source files, staging failures and the cross-filesystem fallback. The top-fill test compares the values, flags and diagnostics with a scalar reference. The [ensemble tests](../scripts/tools/test_ensemble_climatology.py) check the two resolutions independently. These are offline tests. The SSP2-4.5 efficiency pilot used the earlier oxygen calculation, so its timing does not establish the speedup of the corrected worker.
+
 ## Monthly and seasonal ensembles
 
 Set `CLIMATOLOGY_MODE=monthly` or `CLIMATOLOGY_MODE=seasonal` consistently for future organization and ensemble building. For an oxygen-only run, restrict the runners to `ORGANIZE_SCOPES=future` and `VARS=o2`. The organizer preserves the mode directory under each curated resolution. The builder processes the 12 months or four seasons sequentially per resolution. Each mean, sample SD and count file includes a tag such as `_month_02_` or `_season_DJF_`. The default `whole` mode keeps the original paths and filenames.

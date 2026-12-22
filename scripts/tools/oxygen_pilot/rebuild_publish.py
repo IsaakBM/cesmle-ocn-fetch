@@ -1,6 +1,28 @@
+#!/usr/bin/env python3
+# ==============================================================================
+#  Stage, verify and replace one group of oxygen products
+#
+#  This code was created by Isaac Brito-Morales
+#  (ibrito@conservation.org)
+#
+#  Please do not distribute or reuse without permission.
+#  NO GUARANTEES THAT THIS CODE IS CORRECT.
+#  Use at your own risk. Caveat emptor.
+#
+#  Purpose:
+#    - Record the identity and contents of each existing destination
+#    - Verify staged copies and retain hard links to previous files
+#    - Recover an interrupted replacement from the group journal
+#
+#  Usage
+#    Called by rebuild.py while the operator holds the group lock.
+#    Keep other readers and writers paused during the file switches.
+#    Each rename is atomic. The complete group changes one file at a time.
+# ==============================================================================
+
 """One validated oxygen period at a time. Call with the period lock held."""
+
 import os
-from pathlib import Path
 import shutil
 import stat
 import uuid
@@ -8,7 +30,11 @@ import uuid
 from phase5_checkpoint import fingerprint, signature, save, load, require
 
 
+# ==============================================================================
+# Destination paths, file identities and checksums
+# ==============================================================================
 def safe(path):
+    """Reject relative paths and paths that traverse a symbolic link."""
     require(path.is_absolute() and path.resolve() == path, f"Unexpected link or alias: {path}")
 
 
@@ -34,32 +60,43 @@ def stamp(path):
 
 
 def snapshot(targets):
+    """Capture the current state of every distinct destination."""
     require(len(set(targets.values())) == len(targets), "Duplicate target")
     return {k: stamp(path) for k, path in targets.items()}
 
 
+# ==============================================================================
+# Temporary files and rollback links
+# ==============================================================================
 def sidecars(dest, token):
+    """Keep both temporary paths on the destination filesystem."""
     prefix = f".{dest.name}.{token}"
-    return dest.with_name(prefix+".stage"), dest.with_name(prefix+".previous")
+    return dest.with_name(prefix + ".stage"), dest.with_name(prefix + ".previous")
 
 
 def cleanup(targets, state, txn):
+    """Remove this transaction's temporary files before discarding its journal."""
     for path in targets.values():
         for side in sidecars(path, txn["token"]):
             if os.path.lexists(side):
                 signature(side)
                 side.unlink()
-    (state/"publishing.json").unlink()
+    (state / "publishing.json").unlink()
 
 
+# ==============================================================================
+# Recovery before resuming a group
+# ==============================================================================
 def recover(targets, state, context):
     """Roll back an interrupted switch, or finish cleanup after a durable receipt."""
-    journal = state/"publishing.json"
-    done = state/"published.json"
+    journal = state / "publishing.json"
+    done = state / "published.json"
     current = {k: str(path) for k, path in targets.items()}
     txn = load(journal) if journal.exists() else None
     if txn:
-        require(txn["context"] == context and txn["targets"] == current, "Different unfinished release")
+        require(
+            txn["context"] == context and txn["targets"] == current, "Different unfinished release"
+        )
     if done.exists():
         receipt = load(done)
         require(receipt["context"] == context and receipt["targets"] == current, "Stale release")
@@ -89,15 +126,27 @@ def recover(targets, state, context):
     return False
 
 
+# ==============================================================================
+# Staging, replacement and final verification
+# ==============================================================================
 def publish(targets, sources, expected, before, state, context, check_inputs, report):
     """Stage on the destination filesystem, retain old inodes until every copy passes."""
     require(set(targets) == set(sources) == set(expected) == set(before), "Incomplete output set")
-    journal = state/"publishing.json"
-    require(not journal.exists() and not (state/"published.json").exists(), "Recover before publishing")
+    journal = state / "publishing.json"
+    require(
+        not journal.exists() and not (state / "published.json").exists(),
+        "Recover before publishing",
+    )
     check_inputs()
     require(snapshot(targets) == before, "Destination changed since preflight")
-    txn = dict(context=context, token=uuid.uuid4().hex, phase="stage", before=before,
-               targets={k: str(v) for k, v in targets.items()}, after={})
+    txn = dict(
+        context=context,
+        token=uuid.uuid4().hex,
+        phase="stage",
+        before=before,
+        targets={k: str(v) for k, v in targets.items()},
+        after={},
+    )
     save(journal, txn)
     try:
         for k, path in targets.items():
@@ -124,6 +173,7 @@ def publish(targets, sources, expected, before, state, context, check_inputs, re
             txn["after"][k] = staged
         check_inputs()
         require(snapshot(targets) == before, "Destination changed during staging")
+        # Record every verified replacement before switching the first destination.
         txn["phase"] = "switch"
         save(journal, txn)
         for k, path in targets.items():
@@ -136,8 +186,11 @@ def publish(targets, sources, expected, before, state, context, check_inputs, re
                 os.replace(stage, path)
         require(snapshot(targets) == txn["after"], "Final checksum mismatch")
         check_inputs()
-        save(state/"published.json", dict(context=context, targets=txn["targets"],
-                                           published=txn["after"], report=report))
+        # Once this receipt exists, a restart verifies the new files and finishes cleanup.
+        save(
+            state / "published.json",
+            dict(context=context, targets=txn["targets"], published=txn["after"], report=report),
+        )
     except BaseException:
         recover(targets, state, context)
         raise

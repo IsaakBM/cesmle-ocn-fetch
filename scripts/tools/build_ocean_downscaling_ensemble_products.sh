@@ -23,6 +23,9 @@
 set -euo pipefail
 shopt -s nullglob
 
+# ==============================================================================
+# Climatology mode and optional oxygen period selection
+# ==============================================================================
 # Each invocation processes one mode. Period files live below the resolution.
 CLIMATOLOGY_MODE="${CLIMATOLOGY_MODE:-whole}"
 case "$CLIMATOLOGY_MODE" in
@@ -32,15 +35,21 @@ case "$CLIMATOLOGY_MODE" in
   *) echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
 esac
 
-# The restartable oxygen rebuild stages one period at a time.
+# OXYGEN_REBUILD_PERIOD selects one month (01-12) or season (DJF, MAM,
+# JJA, SON) for the oxygen rebuild. An empty value keeps the full mode.
 if [[ -n "${OXYGEN_REBUILD_PERIOD:-}" ]]; then
-  if [[ "${VAR:-}" != o2 || " ${periods[*]} " != *" $OXYGEN_REBUILD_PERIOD "* || "$OXYGEN_REBUILD_PERIOD" == *[[:space:]]* ]]; then
+  if [[ "${VAR:-}" != o2 ||
+        " ${periods[*]} " != *" $OXYGEN_REBUILD_PERIOD "* ||
+        "$OXYGEN_REBUILD_PERIOD" == *[[:space:]]* ]]; then
     echo "ERROR: Invalid oxygen ensemble period for $CLIMATOLOGY_MODE" >&2
     exit 1
   fi
   periods=("$OXYGEN_REBUILD_PERIOD")
 fi
 
+# ==============================================================================
+# Product paths, member selection and validation settings
+# ==============================================================================
 PRODUCT_ROOT="${PRODUCT_ROOT:-/home/SB5/ocean_downscaling_products}"
 FUTURE_ROOT="${FUTURE_ROOT:-${PRODUCT_ROOT}/future}"
 SCENARIO="${SCENARIO:-}"

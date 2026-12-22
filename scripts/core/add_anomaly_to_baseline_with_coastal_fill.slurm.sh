@@ -843,9 +843,15 @@ def fill_slice_nearest(data2d, wet2d, geometry):
 
     return filled, filled_count
 
-def fill_slice_distance_weighted(data2d, wet2d, geometry, min_donors):
-    filled = np.array(data2d, dtype=float, copy=True)
-    source = np.array(data2d, dtype=float, copy=True)
+def check_donor_pair(change, history):
+    if history is not None and not np.array_equal(np.isfinite(change), np.isfinite(history)):
+        raise ValueError("Historical oxygen and change must share coastal donors")
+
+def fill_slice_distance_weighted(data2d, wet2d, geometry, min_donors, history=None):
+    """Fill D and, for oxygen, update its matching H slice in place."""
+    check_donor_pair(data2d, history)
+    source = np.asarray(data2d, dtype=float)
+    filled = source.copy()
     wet = np.array(wet2d, dtype=bool, copy=False)
     pending_idx = np.argwhere(wet & ~np.isfinite(filled))
     if pending_idx.size == 0:
@@ -863,7 +869,10 @@ def fill_slice_distance_weighted(data2d, wet2d, geometry, min_donors):
     target_donors = max(1, min_donors)
     filled_count = 0
     padded_vals = np.pad(source, max_radius, mode="constant", constant_values=np.nan)
-    padded_wet = np.pad(wet, max_radius, mode="constant", constant_values=False)
+    # Freeze the original donor set. No repaired cell can donate in this pass.
+    padded_valid = np.pad(wet & np.isfinite(source), max_radius, constant_values=False)
+    if history is not None:
+        padded_history = np.pad(history, max_radius, constant_values=np.nan)
 
     for iy, ix in pending_idx:
         py = iy + max_radius
@@ -875,7 +884,7 @@ def fill_slice_distance_weighted(data2d, wet2d, geometry, min_donors):
             end = radius_cutoffs[radius]
             neigh_y = py + dy[:end]
             neigh_x = px + dx[:end]
-            valid = padded_wet[neigh_y, neigh_x] & np.isfinite(padded_vals[neigh_y, neigh_x])
+            valid = padded_valid[neigh_y, neigh_x]
             donor_count = int(valid.sum())
             if donor_count >= target_donors:
                 donor_mask = valid
@@ -897,11 +906,14 @@ def fill_slice_distance_weighted(data2d, wet2d, geometry, min_donors):
             continue
 
         filled[iy, ix] = float(np.sum(donor_weights * donor_vals) / weight_sum)
+        if history is not None:
+            historical = padded_history[neigh_y, neigh_x][donor_mask]
+            history[iy, ix] = float(np.sum(donor_weights * historical) / weight_sum)
         filled_count += 1
 
     return filled, filled_count
 
-def fill_slice_require_complete(data2d, wet2d):
+def fill_slice_require_complete(data2d, wet2d, history=None):
     """Propagate remaining missing wet cells from neighboring repaired donors.
 
     The bounded coastal fill above uses the source field as donors. This
@@ -910,6 +922,7 @@ def fill_slice_require_complete(data2d, wet2d):
     """
     filled = np.array(data2d, dtype=float, copy=True)
     wet = np.array(wet2d, dtype=bool, copy=False)
+    check_donor_pair(filled, history)
     pending = wet & ~np.isfinite(filled)
     if not np.any(pending):
         return filled, 0, 0, 0
@@ -931,10 +944,10 @@ def fill_slice_require_complete(data2d, wet2d):
         valid = wet_window & np.isfinite(values)
         if valid.size:
             valid[iy - y0, ix - x0] = False
-        return values[valid]
+        return (slice(y0, y1), slice(x0, x1)), valid
 
     for iy, ix in np.argwhere(pending):
-        if finite_wet_neighbors(int(iy), int(ix)).size:
+        if finite_wet_neighbors(int(iy), int(ix))[1].any():
             q.append((int(iy), int(ix), 1))
             queued[iy, ix] = True
 
@@ -945,11 +958,14 @@ def fill_slice_require_complete(data2d, wet2d):
         if not pending[iy, ix]:
             continue
 
-        donors = finite_wet_neighbors(iy, ix)
-        if donors.size == 0:
+        window, valid = finite_wet_neighbors(iy, ix)
+        if not valid.any():
             continue
 
-        filled[iy, ix] = float(np.mean(donors))
+        # Both fields use the same FIFO wave and the same row-major reductions.
+        filled[iy, ix] = float(np.mean(filled[window][valid]))
+        if history is not None:
+            history[iy, ix] = float(np.mean(history[window][valid]))
         pending[iy, ix] = False
         total_added += 1
         max_wave = max(max_wave, int(wave))
@@ -1099,16 +1115,18 @@ if coastal_fill:
             flat_base[idx] = filled_base_slice
             baseline_fill_count += added_base
 
-        for field in ([flat_anom, flat_history] if oxygen else [flat_anom]):
-            if coastal_fill_method == "nearest":
-                filled_slice, added = fill_slice_nearest(field[idx], wet_mask, fill_geometry)
-            else:
-                filled_slice, added = fill_slice_distance_weighted(
-                    field[idx], wet_mask, fill_geometry, coastal_fill_min_donors
-                )
-            if trace_sources and field is flat_anom:
-                flat_origin[idx][~np.isfinite(field[idx]) & np.isfinite(filled_slice)] = -4
-            field[idx] = filled_slice
+        if coastal_fill_method == "nearest":
+            filled_slice, added = fill_slice_nearest(flat_anom[idx], wet_mask, fill_geometry)
+            if oxygen:
+                flat_history[idx], _ = fill_slice_nearest(flat_history[idx], wet_mask, fill_geometry)
+        else:
+            filled_slice, added = fill_slice_distance_weighted(
+                flat_anom[idx], wet_mask, fill_geometry, coastal_fill_min_donors,
+                flat_history[idx] if oxygen else None,
+            )
+        if trace_sources:
+            flat_origin[idx][~np.isfinite(flat_anom[idx]) & np.isfinite(filled_slice)] = -4
+        flat_anom[idx] = filled_slice
         coastal_fill_count += added
 
     if fill_top_missing_anomaly:
@@ -1163,14 +1181,11 @@ if coastal_fill:
                 wet_mask = baseline_valid_mask
 
             completed_slice, forced_added, forced_remaining, forced_iterations = fill_slice_require_complete(
-                flat_anom[idx],
-                wet_mask,
+                flat_anom[idx], wet_mask, flat_history[idx] if oxygen else None,
             )
             if trace_sources:
                 flat_origin[idx][~np.isfinite(flat_anom[idx]) & np.isfinite(completed_slice)] = -2
             flat_anom[idx] = completed_slice
-            if oxygen:
-                flat_history[idx] = fill_slice_require_complete(flat_history[idx], wet_mask)[0]
             coastal_force_fill_count += forced_added
             coastal_force_iterations = max(coastal_force_iterations, forced_iterations)
             if forced_remaining > 0:
@@ -1378,7 +1393,11 @@ for coord_name in ds_out.coords:
 # coverage check; compare valid/missing cell counts instead.
 encoding = {base_var: {"zlib": True, "complevel": 1}}
 if oxygen:
-    encoding[o2.FLAG] = {"zlib": True, "complevel": 1, "dtype": "f4"}
+    # Restore and validate one horizontal layer at a time. Preserve both dtypes.
+    tile = {xy_dims[0]: 90, xy_dims[1]: 1440}
+    chunks = tuple(min(ds_out.sizes[d], tile.get(d, 1)) for d in ds_out[base_var].dims)
+    encoding[base_var]["chunksizes"] = chunks
+    encoding[o2.FLAG] = {"zlib": True, "complevel": 1, "dtype": "f4", "chunksizes": chunks}
 if da_qc_mask is not None:
     encoding[qc_mask_var] = {
         "zlib": True,

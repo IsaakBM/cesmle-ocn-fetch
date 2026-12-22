@@ -163,7 +163,8 @@ def tag(token):
 
 def dates(window, token):
     first, last = map(int, window.split("-"))
-    start, end = (int(token), int(token)) if token.isdigit() else {"DJF": (12, 2), "": (1, 12)}[token]
+    start, end = (int(token), int(token)) if token.isdigit() else {
+        "DJF": (12, 2), "MAM": (3, 5), "JJA": (6, 8), "SON": (9, 11), "": (1, 12)}[token]
     a = dt.datetime(first - (token == "DJF"), start, 1)
     b = dt.datetime(last, end, calendar.monthrange(last, end)[1])
     return a, b, a + dt.timedelta(days=(b - a).days // 2)
@@ -225,10 +226,10 @@ def identity(path):
     return [info.st_ino, info.st_size, info.st_mtime_ns]
 
 
-def inventory():
+def inventory(cases=CASES):
     records = {}
     depths = None
-    for case in CASES:
+    for case in cases:
         for role, path in inputs(case).items():
             if str(path) in records:
                 continue
@@ -269,7 +270,7 @@ def inventory():
                     require(lo.year == 2006 and mid.year == 2010 and
                             (hi.year == 2014 or hi.strftime("%Y-%m-%d") == "2015-01-01"), str(path))
                 records[str(path)] = [stamp, list(field.shape)]
-    return dict(revisions=REVISIONS, cases=CASES, inputs=records, files=fingerprints(HERE),
+    return dict(revisions=REVISIONS, cases=cases, inputs=records, files=fingerprints(HERE),
                 input_sha256={key: sha(Path(key)) for key in records})
 
 
@@ -296,7 +297,7 @@ def one(folder):
     return path
 
 
-def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None):
+def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None, verified=None):
     _, _, window, token = case
     cp.private_dir(root)
     cp.private_dir(logs)
@@ -377,6 +378,8 @@ def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None):
         timing[name] = stages.step(name, outputs, action)
     unchanged()
     stages.verify()
+    if verified is not None:
+        verified.update(stages.files)
     return dict(timing=timing, diagnostics=timing["addition"]["diagnostics"],
                 reused=stages.reused, recovered=timing["restore"]["recovered"],
                 seconds=sum(record["seconds"] for record in timing.values()))

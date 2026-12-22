@@ -32,6 +32,15 @@ case "$CLIMATOLOGY_MODE" in
   *) echo "ERROR: CLIMATOLOGY_MODE must be whole, monthly or seasonal" >&2; exit 1 ;;
 esac
 
+# The restartable oxygen rebuild stages one period at a time.
+if [[ -n "${OXYGEN_REBUILD_PERIOD:-}" ]]; then
+  if [[ "${VAR:-}" != o2 || " ${periods[*]} " != *" $OXYGEN_REBUILD_PERIOD "* || "$OXYGEN_REBUILD_PERIOD" == *[[:space:]]* ]]; then
+    echo "ERROR: Invalid oxygen ensemble period for $CLIMATOLOGY_MODE" >&2
+    exit 1
+  fi
+  periods=("$OXYGEN_REBUILD_PERIOD")
+fi
+
 PRODUCT_ROOT="${PRODUCT_ROOT:-/home/SB5/ocean_downscaling_products}"
 FUTURE_ROOT="${FUTURE_ROOT:-${PRODUCT_ROOT}/future}"
 SCENARIO="${SCENARIO:-}"

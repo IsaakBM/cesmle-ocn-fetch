@@ -187,6 +187,44 @@ The export environment needs pandas, GDAL tools and Python bindings, NCO and PyA
 
 Review `verified.json`, `destinations.csv` and per-step logs. Keep the verified source and stage together. **These are private review outputs.** Shared catalogue publication remains separate. Staged paths, sidecars and subset manifests require reconciliation against the live catalogue before replacement. Do not copy a subset manifest over a full catalogue. No viewer upload or public distribution is performed.
 
+## Planned follow-up after oxygen
+
+Finish and validate the oxygen rebuild first. Then integrate product organization
+and delivery into the pipeline. The current export command stages private
+candidates only.
+
+- Use verified NetCDF outputs and publication records to identify missing or
+  outdated files. Start with oxygen and preserve unrelated products.
+- Keep individual depths through 600 m and the 14 thickness-weighted layers.
+  Produce NetCDF, GeoTIFF and Parquet for each applicable product. Generate
+  Cloud Optimized GeoTIFFs (COGs) for the Shiny app's existing viewer subset.
+- Deprecate `pelagic` in the active plan, runners and documentation. Retain
+  existing files pending a separate dependency review and cleanup decision.
+- Run with bounded parallelism, verified checkpoints and one progress command.
+  Compare exported values, masks, coordinates and period labels against the
+  source within each format's precision before replacing files. Merge validated
+  entries into the full manifests and preserve unrelated entries.
+
+## Final repository review for the data paper
+
+After validating oxygen and automating delivery, prepare a reproducible release
+of the full pipeline.
+
+- Refresh the [code inventory](code_lifecycle_inventory_2026-09-12.md) and
+  [lifecycle audit](code_lifecycle_audit_2026-09-12.md). Check scripts, Slurm
+  runners, pilots and deprecated code against active workflows, tests, package
+  builders and the methods and figures cited in the paper.
+- Review local and remote branches and linked worktrees for unique commits,
+  uncommitted work and locally stored assets. Identify what to integrate,
+  archive or remove. Review the removal list before deleting anything.
+- Remove superseded entry points and update the README with the supported
+  workflow, dependencies, input sources, configuration and expected outputs.
+  Preserve the code and provenance needed to reproduce the published results.
+- From a clean checkout, run the tests and reproduce a representative case
+  through export. Compare it with the validated products, then tag the exact
+  revision cited by the paper. Follow the
+  [release guide](pipeline_validation_and_release.md).
+
 ## Local regression and packaging
 
 Run these commands in the linked worktree with the local scientific dependencies on PATH. Assembly requires the cached historical ensemble scores and global trial coverage CSVs. Use a new destination. The kit verifies the validated rebuild digest and includes its own operations checksum list.

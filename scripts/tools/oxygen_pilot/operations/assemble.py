@@ -29,7 +29,7 @@ import tarfile
 import os
 import subprocess
 
-from common import ROOT, HERE, PIN, b, cp, r, p, private_out, require
+from common import ROOT, HERE, PIN, KIT_NAME, b, cp, r, p, private_out, require
 from exports import WORKERS
 
 # ==============================================================================
@@ -84,7 +84,7 @@ def prepare_workers(dest):
 
 def assemble(out):
     repo = ROOT.parents[2]
-    name = "oxygen-rebuild-" + PIN[:12]
+    name = KIT_NAME
     kit = out / name
     r.package(kit)
     require(cp.digest(r.code(kit)) == PIN, "Rebuild changed. Review and repin before packaging.")
@@ -95,7 +95,11 @@ def assemble(out):
     ops = kit / "operations"
     ops.mkdir()
     for path in HERE.iterdir():
-        if path.suffix in (".py", ".sh") and path.name not in ("assemble.py", "test_operations.py"):
+        if (
+            path.suffix in (".py", ".sh")
+            and path.name != "assemble.py"
+            and not path.name.startswith("test_")
+        ):
             shutil.copyfile(path, ops / path.name)
     (ops / "trial").mkdir()
     for grid in b.GRIDS:
@@ -121,6 +125,19 @@ def assemble(out):
             filename[3:].replace("_", " ").capitalize(),
             body + "exec python3 -B operations/manage.py " + action + ' "$@"',
         )
+    wrapper(
+        kit / "07_submit_remaining.sh",
+        "Preview or submit all remaining oxygen groups once",
+        'sha256sum --quiet -c OPS_SHA256SUMS\nexec python3 -B operations/remaining.py launch "$@"',
+    )
+    # Derive the second entry point from the pinned launcher. Keep every
+    # resource directive, node exclusion and thread limit identical.
+    script = (kit / "rebuild.slurm.sh").read_text()
+    line = 'exec python3 -B -u rebuild.py run "${SLURM_ARRAY_TASK_ID:?Use a bounded array}" "$@"'
+    require(script.count(line) == 1, "Review the production launcher")
+    entry = ops / "remaining.slurm.sh"
+    entry.write_text(script.replace(line, 'exec python3 -B -u operations/remaining.py task "$@"'))
+    subprocess.run(["bash", "-n", entry], check=True)
     sums(kit, "OPS_SHA256SUMS")
     archive = out / (name + ".tar.gz")
     with tarfile.open(archive, "x:gz") as tar:

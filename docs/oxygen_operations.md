@@ -23,7 +23,7 @@ bash 02_prepare_production.sh --transfer
 Back on **GRIT**, use the Python environment with netCDF4, NumPy, SciPy, xarray, Bash 5, rsync and CDO. Keep the completed Phase 5 directory intact. Inspect Slurm node state, CPUs and memory in the check output. Each rebuild task requests 512 GiB and two CPUs. Verify quota, permission to create hard links beside destination files, shared locks, rename semantics and group access before permitting replacement. No automated check reserves storage.
 
 ```bash
-cd ~/oxygen-rebuild-9a7f8d093eaf
+cd ~/oxygen-rebuild-9a7f8d093eaf-remaining-v1
 bash 01_check_grit.sh
 bash 03_submit_validation.sh
 ```
@@ -75,7 +75,74 @@ After completion verify all hashes. This reads large files, so use an appropriat
 bash 06_validate_production.sh 8 --rehash
 ```
 
-Start sequentially. A short two-slot trial can follow after checking I/O and capacity. The following examples are previews only. Separate batches do not overlap. Do not run the same index a second time unless recovering. The submission wrapper caps each batch at 12 groups, uses one slot by default and accepts at most two. It checks for another active oxygen array. The worker enforces the locks.
+### One submission for the remaining 152 groups
+
+Use this route after capturing and reviewing the comparison, promoting group 8
+separately and verifying its production files. The earlier installation at
+`~/oxygen-rebuild-9a7f8d093eaf` can finish those steps. Install the new kit
+alongside it using section 1. Both versions use the same scientific worker
+digest and shared receipts under `~/.oxygen-rebuild`. Keep the original kit
+and logs. Use only one launcher at a time.
+
+From the new kit on GRIT, preview the plan and inspect capacity for the
+intended concurrency. One slot is the default. Two slots require enough
+memory, CPU, storage, quota and I/O capacity for two simultaneous groups.
+Keep other oxygen writers and affected readers paused during replacement.
+
+```bash
+cd ~/oxygen-rebuild-9a7f8d093eaf-remaining-v1
+bash 01_check_grit.sh --slots 2
+bash 07_submit_remaining.sh --slots 2
+```
+
+The initial preview selects `0-7,9-152%2`. Slurm chooses the execution order.
+The launch excludes group 8 permanently, skips verified publications and
+refuses unresolved journals or retained workspaces. A validation-only receipt
+cannot authorize a production launch. The operator confirms the visual review,
+quota, capacity and exclusive access with `--reviewed`. Only after approval,
+issue the following command once.
+
+```bash
+bash 07_submit_remaining.sh --slots 2 --apply --reviewed --submit
+```
+
+This calls `sbatch` once. Record the array ID. Each task has its own 48-hour
+limit, two CPUs and 512 GiB. The array throttle and worker locks both limit
+concurrency. The first allocated task rehashes all 38 published reference files
+before any new group starts. Each task checks the pinned plan, accounting,
+storage and worker allocation, then uses the existing five-model processing,
+validation and journaled replacement. After publication it rehashes all 38 files.
+The jobs continue after logout. Monitor from the new kit with
+
+```bash
+bash 05_check_progress.sh --live
+```
+
+The report shows overall publication counts, array checks, outstanding claims,
+retained scratch and the recorded slot count. Review the individual
+`o2-rebuild-<array>-<index>.log` files if a claim remains after its job exits.
+A stopped array can still have tasks in Slurm. Already admitted workers can
+finish safely. Later tasks refuse to start processing. The launcher never
+cancels jobs, submits child jobs or retries a lost submission response.
+
+### Recovery and smaller manual batches
+
+If submission is uncertain, check `squeue` and `sacct` before doing anything else.
+After a failure, wait for the old array to leave the queue and investigate the
+first error and any remaining claims. Preserve all state. Use the manual
+launcher below to recover each interrupted group separately with the same
+worker digest and `--apply`. This includes interrupted cleanup. Verify the
+recovered group's publication before resuming. A bad receipt, changed output
+or hash mismatch needs investigation before proceeding.
+
+Preview the remaining set again. After review, append `--resume` to the full
+launch command. This creates one new array for eligible unfinished groups.
+The launcher checks prior receipt hashes and rechecks publications interrupted
+before final verification on the first compute allocation. Verify 153 published
+groups and resolve any outstanding errors before downstream exports. If site
+limits prevent one array, use the smaller manual batches below.
+
+For manual batches, start sequentially. A short two-slot trial can follow after checking I/O and capacity. The following examples are previews only. Separate batches do not overlap. Do not run the same index a second time unless recovering. The manual submission wrapper caps each batch at 12 groups, uses one slot by default and accepts at most two. It checks for another active oxygen array. The worker enforces the locks.
 
 ```bash
 bash 04_submit_rebuild.sh 0-1 --apply
@@ -125,6 +192,7 @@ Review `verified.json`, `destinations.csv` and per-step logs. Keep the verified 
 Run these commands in the linked worktree with the local scientific dependencies on PATH. Assembly requires the cached historical ensemble scores and global trial coverage CSVs. Use a new destination. The kit verifies the validated rebuild digest and includes its own operations checksum list.
 
 ```bash
+python3 -B scripts/tools/oxygen_pilot/operations/test_remaining.py -v
 O2_EXPORT_TESTS=yes python3 -B scripts/tools/oxygen_pilot/operations/test_operations.py -v
 python3 -B scripts/tools/oxygen_pilot/operations/assemble.py ./cache/oxygen-operations-NEW
 ```

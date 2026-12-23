@@ -35,6 +35,7 @@ from common import (
     HERE,
     STATE,
     PIN,
+    KIT_NAME,
     b,
     cp,
     r,
@@ -56,7 +57,7 @@ def health(slots):
     require(
         Path.cwd().resolve() == ROOT
         and ROOT.parent == Path.home().resolve()
-        and ROOT.name == "oxygen-rebuild-" + PIN[:12]
+        and ROOT.name == KIT_NAME
         and not ROOT.stat().st_mode & 0o077,
         "Use the private home bundle",
     )
@@ -72,6 +73,13 @@ def health(slots):
     print(p.command("sinfo", "-N", "-p", "grit_nodes", "-o", "%N %T %C %m %e"))
     queue = p.command("squeue", "-rh", "-u", p.command("id", "-un"), "-o", "%i|%j|%T|%N")
     print("[INFO ] Active allocations", queue or "none")
+    check_storage(slots)
+    print("[INFO ] Inspect quotas, idle CPUs and free memory before submitting.")
+    return queue
+
+
+def check_storage(slots):
+    """Verify both mounts and available capacity on the executing node."""
     scratch = p.SCRATCH / p.command("id", "-un")
     for mount in (p.SB5, scratch):
         print(p.command("df", "-hT", str(mount)))
@@ -90,8 +98,6 @@ def health(slots):
         "Insufficient BeeGFS headroom",
     )
     require(shutil.disk_usage(p.SB5).free > slots * 32 * p.GIB, "Check SB5 free space")
-    print("[INFO ] Inspect quotas, idle CPUs and free memory before submitting.")
-    return queue
 
 
 # ==============================================================================
@@ -135,40 +141,52 @@ def request(selected, slots, apply):
     ] + (["--apply"] if apply else [])
 
 
+def launch_lock():
+    """Serialize queue inspection and submission across both local entry points."""
+    return cp.exclusive(cp.private_dir(cp.private_dir(STATE) / "submission"))
+
+
 def submit(args):
     chosen = indices(args.groups)
     cmd = request(chosen, args.slots, args.apply)
     print("[PREVIEW]", *cmd, flush=True)
     if not args.submit:
         return
-    queue = health(args.slots)
-    require("|o2-rebuild|" not in queue, "Another oxygen array is active")
     require(
         args.reviewed, "Confirm resources, quota and absence of competing writers with --reviewed"
     )
+    with launch_lock():
+        preflight(chosen, args.slots, args.apply)
+        # No retries. A lost response must be reconciled against squeue first.
+        subprocess.run(cmd, env=dict(os.environ, O2_BUNDLE_SHA256=PIN), check=True)
+
+
+def preflight(chosen, slots, apply=True):
+    """Apply the same health, approval boundary and input checks to both launchers."""
+    queue = health(slots)
+    require("|o2-rebuild|" not in queue, "Another oxygen array is active")
     if chosen != [8]:
         require(8 not in chosen, "Run group 8 separately")
         check_coverage(receipt(8), HERE / "trial")
-    elif args.apply and not (folder(8) / "publishing.json").exists():
+    elif apply and not (folder(8) / "publishing.json").exists():
         check_coverage(receipt(8, False), HERE / "trial")
     retained = {int(x.parent.name.split("-")[-1]) for x in STATE.glob("group-*/workspace.json")}
     require(
-        len(retained - set(chosen)) + args.slots <= 2
-        and not (len(chosen) > args.slots and retained),
+        len(retained - set(chosen)) + slots <= 2 and not (len(chosen) > slots and retained),
         "Resume retained groups separately first",
     )
     for i in chosen:
         state = folder(i)
         require(
-            not (state / "published.json").exists() or (state / "publishing.json").exists(),
+            not (state / "published.json").exists()
+            or (state / "publishing.json").exists()
+            or (apply and (state / "workspace.json").exists()),
             f"Group {i} already published",
         )
-        require(args.apply or not (state / "publishing.json").exists(), "Recovery requires --apply")
+        require(apply or not (state / "publishing.json").exists(), "Recovery requires --apply")
         for model in b.MODELS:
             for src in p.inputs((model, *b.GROUPS[i])).values():
                 require(src.is_file() and src.stat().st_size > 0, str(src))
-    # No retries. A lost response must be reconciled against squeue first.
-    subprocess.run(cmd, env=dict(os.environ, O2_BUNDLE_SHA256=PIN), check=True)
 
 
 # ==============================================================================
@@ -192,6 +210,27 @@ def progress(live, slots):
     print(f"[INFO ] {done}/153 published ({done / 153:.1%})", dict(counts))
     for item in held:
         print("[KEEP ] Private scratch", *item)
+    run = STATE / "remaining/current.json"
+    if os.path.lexists(run):
+        state = cp.load(run)
+        plan = state["plan"]
+        slots = plan["slots"]
+        print(
+            "[ARRAY]",
+            state["array"],
+            "slots",
+            slots,
+            "verified",
+            len(state["finished"]),
+            "of",
+            len(plan["groups"]),
+            "claims",
+            state["active"],
+        )
+        if not state["array"]:
+            print("[REVIEW] Submission unconfirmed. Check squeue before resuming.")
+        if state["halted"]:
+            print("[STOP ] Review array and logs before resuming", state["halted"])
     if not live:
         return
     print(p.command("squeue", "-rh", "-u", p.command("id", "-un"), "-o", "%i|%j|%T|%N"))

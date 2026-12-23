@@ -28,7 +28,7 @@ python3 -B scripts/tools/oxygen_pilot/rebuild.py plan
 python3 -B scripts/tools/oxygen_pilot/rebuild.py package "$PWD/cache/oxygen-rebuild-NEW"
 ```
 
-Record the printed `O2_BUNDLE_SHA256` independently. The prepared bundle also includes a file checksum list and plan. Copy the complete directory, including `reference` and `candidate`, under the operator's home as an owner-only directory named `oxygen-rebuild-*` when deployment is authorized. Only `rebuild.slurm.sh` is the production entry point. The bundled Phase 5 launcher is retained for fingerprinting.
+Record the printed `O2_BUNDLE_SHA256` independently. The prepared bundle also includes a file checksum list and plan. Copy the complete directory, including `reference` and `candidate`, under the operator's home as an owner-only directory named `oxygen-rebuild-*` when deployment is authorized. The manual production entry point is `rebuild.slurm.sh`. The [operations kit](oxygen_operations.md) also derives a guarded single-array launcher for the remaining 152 groups from this script. Use its operator wrapper after publishing and checking group 8. The bundled Phase 5 launcher is retained for fingerprinting.
 
 ## First cluster check when authorized
 

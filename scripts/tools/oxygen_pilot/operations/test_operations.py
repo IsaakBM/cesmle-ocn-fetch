@@ -83,6 +83,7 @@ class Controls(Sandbox):
 
     def test_health_blocks(self):
         with (
+            patch.object(manage, "STATE", self.root / "state"),
             patch.object(manage, "health", side_effect=TimeoutError),
             patch("subprocess.run", side_effect=AssertionError),
         ):

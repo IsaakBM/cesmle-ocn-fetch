@@ -47,6 +47,8 @@ UK = "UKESM1-0-LL"
 VARIABLES = "thetao so ph o2 chl uo vo zos mlotst siconc current_speed".split()
 PIN = "9a7f8d093eaf885b082ade3ba32d5d6ab152feb0045a17671053f9b9151a94b0"
 
+KIT_NAME = "oxygen-rebuild-" + PIN[:12] + "-remaining-v1"
+
 
 def indices(text):
     """Parse explicit, bounded array ranges without shell evaluation."""

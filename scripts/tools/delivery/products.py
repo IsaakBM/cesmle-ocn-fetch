@@ -10,7 +10,7 @@
 #  Use at your own risk. Caveat emptor.
 #
 #  Purpose:
-#    - Organize model products and validate native depth and layer exports
+#    - Organize model products and validate individual depths and surface fields
 #
 #  See docs/ocean_delivery.md for usage and recovery.
 # ==============================================================================
@@ -35,7 +35,6 @@ from common import b, p, require  # noqa: E402
 RAW = "ocean_downscaling_products"
 VIEW = "ocean_downscaling_sample_products_geotiff"
 COG = "ocean_downscaling_sample_products_cog"
-EDGES = (0, 25, 50, 100, 200, 400, 600, 800, 1000, 1500, 2000, 3000, 4000, 5000, 6000)
 SURFACE = {"mlotst", "siconc", "zos"}
 
 
@@ -66,13 +65,15 @@ def product(relative, downscaled=False):
             f"Unexpected member {relative}",
         )
     require(grid in b.GRIDS and variable in c.VARIABLES, f"Unknown variable or grid {relative}")
+    require(
+        "_layer_" not in relative.name and "_zone_" not in relative.name, "Retired vertical product"
+    )
     token = time_audit.label(relative)
     require(
         window in relative.name and tail[:-1] == ([p.mode(token)] if token else []),
         f"Wrong window or period directory {relative}",
     )
     field = "model_count" if member == "model_count" else variable
-    families = ["depths"] if field == "model_count" else ["depths", "layers"]
     return dict(
         relative=str(Path(*parts)),
         field=field,
@@ -81,7 +82,7 @@ def product(relative, downscaled=False):
         scenario=scenario,
         window=window,
         period=token,
-        families=families,
+        families=["depths"],
         viewer=grid == "0p05" and not token and field != "model_count",
     )
 
@@ -138,35 +139,9 @@ def published(indices):
             yield item
 
 
-def thickness(ds, levels):
-    axis = ds["depth"]
-    for name in (
-        getattr(axis, "bounds", ""),
-        "depth_bnds",
-        "depth_bounds",
-        "lev_bnds",
-        "lev_bounds",
-    ):
-        if name and name in ds.variables:
-            var = ds[name]
-            edges = b.array(var, ...)
-            require(var.ndim == 2 and "depth" in var.dimensions, "Bad depth bounds")
-            if var.dimensions[0] != "depth":
-                edges = edges.T
-            require(edges.shape == (len(levels), 2), "Misaligned depth bounds")
-            weights = edges[:, 1] - edges[:, 0]
-            break
-    else:
-        if len(levels) == 1:
-            return np.ones(1)
-        mid = (levels[:-1] + levels[1:]) / 2
-        weights = np.diff(np.r_[max(0, 2 * levels[0] - mid[0]), mid, 2 * levels[-1] - mid[-1]])
-    require(np.isfinite(weights).all() and (weights > 0).all(), "Invalid layer thickness")
-    return weights
-
-
 def expected(ds, item, family):
-    """Mirror the existing centre selection. Never average contributor counts."""
+    """Keep exact native depth centres and unbinned surface products."""
+    require(family == "depths", "Expected individual depths")
     name = Path(item["relative"]).stem
     field = ds[item["field"]]
     if "depth" not in field.dimensions:
@@ -183,25 +158,13 @@ def expected(ds, item, family):
     )
     z = b.array(ds["depth"], ...)
     require(np.isfinite(z).all() and (z >= 0).all() and (np.diff(z) > 0).all(), "Invalid depths")
-    if family == "depths":
-        for i in np.flatnonzero(z <= 600):
-            token = f"{z[i]:08.3f}".replace(".", "p")
-            yield f"{name}_depth_{token}m.nc", [(i, 1.0)], float(z[i])
-    else:
-        require(item["field"] != "model_count", "Layer counts have no defined interpretation")
-        weights = thickness(ds, z)
-        for low, high in zip(EDGES, EDGES[1:]):
-            ix = np.flatnonzero((z >= low) & (z < high))
-            if len(ix):
-                yield (
-                    f"{name}_layer_{low:04d}_{high:04d}m.nc",
-                    list(zip(ix, weights[ix])),
-                    (low, high),
-                )
+    for i in np.flatnonzero(z <= 600):
+        token = f"{z[i]:08.3f}".replace(".", "p")
+        yield f"{name}_depth_{token}m.nc", i, float(z[i])
 
 
-def check_values(source, target, name, indices):
-    """Recompute thickness-weighted means in bounded latitude bands."""
+def check_values(source, target, name, index):
+    """Compare native slices in bounded latitude bands."""
     raw, out = source[name], target[name]
     require(getattr(raw, "units", None) == getattr(out, "units", None), "Units changed")
     require(out.dimensions == tuple(d for d in raw.dimensions if d != "depth"), "Axes changed")
@@ -209,19 +172,10 @@ def check_values(source, target, name, indices):
         rows = slice(start, start + 128)
         values = b.array(out, (..., rows, slice(None))).reshape(-1, len(source["lon"]))
         require(not np.isinf(values).any(), "Infinite derived value")
-        if indices is None:
+        if index is None:
             reference = b.array(raw, (..., rows, slice(None))).reshape(values.shape)
-        elif len(indices) == 1:
-            reference = b.array(raw, (0, indices[0][0], rows, slice(None)))
         else:
-            total = np.zeros_like(values)
-            weight = np.zeros_like(values)
-            for k, dz in indices:
-                layer = b.array(raw, (0, k, rows, slice(None)))
-                valid = np.isfinite(layer)
-                total[valid] += layer[valid] * dz
-                weight[valid] += dz
-            reference = np.divide(total, weight, out=np.full_like(total, np.nan), where=weight > 0)
+            reference = b.array(raw, (0, index, rows, slice(None)))
         np.testing.assert_allclose(values, reference, rtol=1e-6, atol=1e-12, equal_nan=True)
 
 
@@ -263,18 +217,14 @@ def validate(raw, tree, item, family):
             and paths == {f.relative_to(root) for f in root.rglob("*.nc")},
             f"Missing, extra or ambiguous {family} products for {rel}",
         )
-        for name, indices, label in items:
+        for name, index, label in items:
             with nc.Dataset(root / rel.parent / name) as dst:
                 for axis in ("lon", "lat"):
                     np.testing.assert_array_equal(src[axis][:], dst[axis][:])
                 require(dates(src) == dates(dst), "Time interval changed")
-                if isinstance(label, tuple):
-                    require(
-                        (dst.depth_bin_lower_m, dst.depth_bin_upper_m) == label, "Wrong depth bin"
-                    )
-                elif label is not None:
+                if label is not None:
                     require(float(dst["depth"][...]) == label, "Wrong depth")
-                check_values(src, dst, item["field"], indices)
+                check_values(src, dst, item["field"], index)
     return sorted(paths)
 
 
@@ -317,28 +267,24 @@ def build(tree, logs, item):
         if "mask" in item:
             with nc.Dataset(tree / item["mask"]) as mask:
                 verify_mask(ds, mask)
-    counts = {}
-    for family in item["families"]:
-        work = logs / family
-        work.mkdir(parents=True)
-        root = tree / (RAW + "_" + family)
-        tif = tree / (root.name + "_geotiff")
-        parquet = tree / (root.name + "_parquet")
-        if family == "depths":
-            exports.worker(work, "split", IN_ROOT=tree / RAW, OUT_ROOT=root, MAX_DEPTH_M="600")
-        else:
-            exports.worker(work, "aggregate", IN_ROOT=tree / RAW, OUT_ROOT=root, BIN_SET="fine")
-        paths = validate(raw, tree, item, family)
-        exports.worker(work, "tif", IN_ROOT=root, OUT_ROOT=tif)
-        exports.worker(work, "parquet", IN_ROOT=root, OUT_ROOT=parquet)
-        counts[family] = len(paths)
-        for path in paths:
-            raster = path.with_suffix(".tif")
-            with nc.Dataset(root / path) as ds:
-                x, y = ds["lon"][:], ds["lat"][:]
-                values = b.array(ds[field], ...).reshape(len(y), len(x))
-                exports.table_check(parquet / path.with_suffix(".parquet"), values, field, x, y)
-                exports.decode(tif / raster, values, field, x, y)
+    require(item["families"] == ["depths"], "Expected individual depths")
+    family = "depths"
+    work = logs / family
+    work.mkdir(parents=True)
+    root = tree / (RAW + "_" + family)
+    tif = tree / (root.name + "_geotiff")
+    parquet = tree / (root.name + "_parquet")
+    exports.worker(work, "split", IN_ROOT=tree / RAW, OUT_ROOT=root, MAX_DEPTH_M="600")
+    paths = validate(raw, tree, item, family)
+    exports.worker(work, "tif", IN_ROOT=root, OUT_ROOT=tif)
+    exports.worker(work, "parquet", IN_ROOT=root, OUT_ROOT=parquet)
+    for path in paths:
+        raster = path.with_suffix(".tif")
+        with nc.Dataset(root / path) as ds:
+            x, y = ds["lon"][:], ds["lat"][:]
+            values = b.array(ds[field], ...).reshape(len(y), len(x))
+            exports.table_check(parquet / path.with_suffix(".parquet"), values, field, x, y)
+            exports.decode(tif / raster, values, field, x, y)
     if item["viewer"]:
         # Each worker sees a single source. Check every resulting COG against
         # its own NetCDF instead of applying the full Shiny catalogue row totals.
@@ -347,9 +293,7 @@ def build(tree, logs, item):
             logs,
             "viewer",
             STAGE_ROOT=viewer,
-            PRODUCT_FAMILIES="layers depths",
             DRY_RUN="no",
-            LAYERS_SOURCE_ROOT=tree / (RAW + "_layers_geotiff"),
             DEPTHS_SOURCE_ROOT=tree / (RAW + "_depths_geotiff"),
         )
         exports.worker(
@@ -359,27 +303,12 @@ def build(tree, logs, item):
             COG_ROOT=tree / COG,
             VALIDATE="no",
             WRITE_MANIFESTS="yes",
-            EXPECT_LAYERS_ROWS=counts["layers"],
-            EXPECT_DEPTHS_ROWS=counts["depths"],
-            EXPECT_COMBINED_ROWS=sum(counts.values()),
+            EXPECT_DEPTHS_ROWS=len(paths),
         )
-        for family in item["families"]:
-            root = tree / (RAW + "_" + family)
-            for path in root.rglob("*.nc"):
-                raster = path.relative_to(root).with_suffix(".tif")
-                require(
-                    p.sha(viewer / family / raster)
-                    == p.sha(tree / (root.name + "_geotiff") / raster),
-                    "Viewer copy mismatch",
-                )
-                with nc.Dataset(path) as ds:
-                    x, y = ds["lon"][:], ds["lat"][:]
-                    values = b.array(ds[field], ...).reshape(len(y), len(x))
-                    exports.decode(
-                        tree / COG / family / path.relative_to(root).with_suffix(".tif"),
-                        values,
-                        field,
-                        x,
-                        y,
-                        True,
-                    )
+        for path in paths:
+            raster = path.with_suffix(".tif")
+            require(p.sha(viewer / family / raster) == p.sha(tif / raster), "Viewer copy mismatch")
+            with nc.Dataset(root / path) as ds:
+                x, y = ds["lon"][:], ds["lat"][:]
+                values = b.array(ds[field], ...).reshape(len(y), len(x))
+                exports.decode(tree / COG / family / raster, values, field, x, y, True)

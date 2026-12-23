@@ -18,6 +18,7 @@
 import csv
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -102,10 +103,59 @@ class Selection(Sandbox):
                     path = path / f"test_{pr.p.tag(token)}{window}.nc"
                     meta = pr.product(path, True)
                     self.assertEqual(meta["period"], token)
-                    self.assertEqual(meta["families"], ["depths", "layers"])
+                    self.assertEqual(meta["families"], ["depths"])
                     self.assertEqual(meta["viewer"], not token and grid == "0p05")
                     self.assertEqual(pr.product(Path(meta["relative"])), meta)
         self.assertEqual(len(pr.b.GROUPS), 153)
+
+    def test_archived_release_cannot_be_carried_forward(self):
+        release = self.workspace / "releases" / "old"
+        release.mkdir(parents=True)
+        (self.workspace / "current").symlink_to(release)
+        for retired in ("layers", "pelagic"):
+            item = {"families": ["depths", retired]}
+            d.cp.save(release / "catalogue.json", {"entries": {"old": {"item": item}}})
+            with self.assertRaisesRegex(ValueError, "Mixed catalogue"):
+                d.current(self.workspace)
+            self.assertEqual((self.workspace / "current").resolve(), release)
+
+    def test_exclude_archived_netcdf(self):
+        src = self.source()
+        for suffix in ("_layer_0000_0025m", "_zone_epipelagic_0000_0200m"):
+            path = src.with_name(src.stem + suffix + ".nc")
+            with self.assertRaisesRegex(ValueError, "Retired vertical product"):
+                pr.product(path.relative_to(self.catalogue))
+
+    def test_staging_refuses_mixed_trees_and_cleanup(self):
+        workers = pr.exports.TOOLS
+        target = self.root / "existing"
+        frozen = target / "layers" / "old.tif"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_bytes(b"frozen")
+        for name, options in (
+            ("viewer", {"STAGE_ROOT": target}),
+            ("viewer", {"STAGE_ROOT": target, "CLEAN_STAGE_ROOT": "yes"}),
+            ("viewer", {"STAGE_ROOT": self.root / "new", "PRODUCT_FAMILIES": "pelagic"}),
+            ("cog", {"COG_ROOT": target}),
+            ("cog", {"COG_ROOT": self.root / "new", "EXPECT_LAYERS_ROWS": "5"}),
+        ):
+            result = subprocess.run(
+                ["bash", workers / pr.exports.WORKERS[name]],
+                env=dict(
+                    PATH=os.environ["PATH"],
+                    SOURCE_ROOT=str(self.root),
+                    DEPTHS_SOURCE_ROOT=str(self.root),
+                    DRY_RUN="no",
+                    EXPECT_DEPTHS_ROWS="2",
+                    **{k: str(v) for k, v in options.items()},
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("ERROR:", result.stderr)
+            self.assertEqual(frozen.read_bytes(), b"frozen")
+            self.assertFalse((self.root / "new").exists())
 
     def test_oxygen_receipt_required(self):
         with (
@@ -176,15 +226,17 @@ class Selection(Sandbox):
         with self.assertRaises(ValueError):
             pr.product(Path("baseline/o2/0p05/../test_2006-2014.nc"))
 
-    def test_bounds_and_coverage(self):
+    def test_depth_centres_and_cutoff(self):
         src = self.source()
+        item = next(iter(self.items().values()))
         with nc.Dataset(src, "r+") as ds:
-            ds["depth"].bounds = "depth_bnds"
-            ds.createVariable("depth_bnds", "f8", ("depth", "bnds"))[:] = [[0, 1], [1, 8], [8, 800]]
-            np.testing.assert_array_equal(pr.thickness(ds, ds["depth"][:]), [1, 7, 792])
-            ds["depth_bnds"][0] = [1, 0]
-            with self.assertRaises(ValueError):
-                pr.thickness(ds, ds["depth"][:])
+            ds["depth"][:] = [0.494, 600, 600.1]
+            products = list(pr.expected(ds, item, "depths"))
+            self.assertEqual([x[1] for x in products], [0, 1])
+            self.assertEqual(products[-1][2], 600)
+            ds["depth"][:] = [0.494, 600, 599]
+            with self.assertRaisesRegex(ValueError, "Invalid depths"):
+                list(pr.expected(ds, item, "depths"))
 
     def test_workspace_guard(self):
         with self.assertRaises(ValueError):
@@ -225,14 +277,29 @@ class Integration(Sandbox):
         items = self.items()
         d.execute(self.workspace, items, 2)
         first, _ = d.current(self.workspace)
-        self.assertEqual(len(list((first / pr.COG).rglob("*.tif"))), 4)
-        self.assertFalse(any("pelagic" in p.name for p in first.iterdir()))
-        for mode in ("depths", "layers"):
-            folder = first / (pr.RAW + "_" + mode + "_geotiff")
-            with (folder / "geotiff_manifest.csv").open() as f:
-                rows = list(csv.DictReader(f))
-            self.assertEqual(len(rows), 3)
-            self.assertTrue(all(Path(r["geotiff_file"]).is_file() for r in rows))
+        self.assertEqual(len(list((first / pr.COG).rglob("*.tif"))), 2)
+        self.assertEqual(len(list((first / (pr.RAW + "_depths")).rglob("*.nc"))), 3)
+        self.assertFalse(any("pelagic" in p.name or "layers" in p.name for p in first.rglob("*")))
+        with nc.Dataset(first / pr.RAW / source.relative_to(self.catalogue)) as ds:
+            self.assertEqual(len(ds["depth"]), 3)
+        folder = first / (pr.RAW + "_depths_geotiff")
+        with (folder / "geotiff_manifest.csv").open() as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(Path(r["geotiff_file"]).is_file() for r in rows))
+        for tree in (pr.VIEW, pr.COG):
+            indexes = first / tree / "manifests"
+            combined = indexes / "geotiff_manifest.csv"
+            depths = indexes / "depths_geotiff_manifest.csv"
+            self.assertEqual(set(indexes.iterdir()), {combined, depths})
+            self.assertEqual(combined.read_bytes(), depths.read_bytes())
+            with combined.open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertEqual(row["product_type"], "depths")
+                self.assertTrue(row["staged_relative_path"].startswith("depths/"))
+                self.assertTrue(Path(row["staged_file"]).is_file())
         d.execute(self.workspace, items, 1)
         self.assertEqual(d.current(self.workspace)[0], first)
         self.assertEqual(d.cp.load(self.workspace / "progress.json")["reused"], 2)
@@ -252,11 +319,65 @@ class Integration(Sandbox):
         self.assertNotEqual(first, second)
         self.assertEqual(len(index["entries"]), 2)
         self.assertEqual(d.cp.load(self.workspace / "progress.json")["reused"], 1)
-        self.assertEqual(len(list((second / pr.VIEW).rglob("*.tif"))), 4)
+        self.assertEqual(len(list((second / pr.VIEW).rglob("*.tif"))), 2)
         with nc.Dataset(second / pr.RAW / source.relative_to(self.catalogue)) as ds:
             self.assertEqual(ds["o2"][0, 0, 0, 0], 5)
         with nc.Dataset(first / pr.RAW / source.relative_to(self.catalogue)) as ds:
             self.assertEqual(ds["o2"][0, 0, 0, 0], 2)
+
+    def test_standalone_viewer_selection(self):
+        source = self.root / "rasters"
+        source.mkdir()
+        dest = self.root / "viewer"
+        with (source / "geotiff_manifest.csv").open("w") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["geotiff_file", "variable", "scale_factor"])
+            for name in (
+                "one_depth_0600p000m.tif",
+                "two_depth_0600p001m.tif",
+                "three_depth_0643p567m.tif",
+                "monthly/month_04.tif",
+                "seasonal/season_DJF.tif",
+            ):
+                path = source / "baseline/o2/0p05" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                writer.writerow([path, "o2", "1000"])
+        pr.exports.worker(
+            self.root, "viewer", DEPTHS_SOURCE_ROOT=source, STAGE_ROOT=dest, DRY_RUN="no"
+        )
+        self.assertEqual([p.name for p in dest.rglob("*.tif")], ["one_depth_0600p000m.tif"])
+        with (dest / "manifests/geotiff_manifest.csv").open() as stream:
+            self.assertEqual([r["product_type"] for r in csv.DictReader(stream)], ["depths"])
+
+    def test_cog_rejects_mixed_or_inconsistent_manifests(self):
+        source = self.root / "source"
+        manifests = source / "manifests"
+        manifests.mkdir(parents=True)
+        (source / "depths").mkdir()
+        header = "product_type,staged_relative_path"
+        good = "depths,depths/example.tif"
+        (manifests / "depths_geotiff_manifest.csv").write_text(header + "\n" + good + "\n")
+        for number, bad in enumerate(("layers,layers/binned.tif", "depths,depths/other.tif")):
+            (manifests / "geotiff_manifest.csv").write_text(header + "\n" + bad + "\n")
+            work = self.root / str(number)
+            work.mkdir()
+            dest = work / "cogs"
+            with self.assertRaises(subprocess.CalledProcessError):
+                pr.exports.worker(
+                    work,
+                    "cog",
+                    SOURCE_ROOT=source,
+                    COG_ROOT=dest,
+                    EXPECT_DEPTHS_ROWS=1,
+                    CONVERT_FILES="no",
+                    VALIDATE="no",
+                    WRITE_MANIFESTS="yes",
+                )
+            self.assertFalse(list(dest.rglob("*.csv")))
+            self.assertRegex(
+                (work / "cog.log").read_text(), "Invalid individual-depth|manifests disagree"
+            )
 
     def test_monthly_counts(self):
         self.source("02", "0p25", count=True)

@@ -59,6 +59,12 @@ shopt -s nullglob
 # ==============================================================================
 IN_ROOT="${IN_ROOT:-/home/SB5/ocean_downscaling_products_bydepth}"
 OUT_ROOT="${OUT_ROOT:-/home/SB5/ocean_downscaling_products_bydepth_txt}"
+for root in "$IN_ROOT" "$OUT_ROOT"; do
+  if [[ "$root" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+    echo "ERROR: Retired vertical product tree: $root" >&2
+    exit 1
+  fi
+done
 TMP_DIR="${TMP_DIR:-${OUT_ROOT}/tmp_export_csv}"
 DROP_MISSING="${DROP_MISSING:-yes}"
 FUTURE_MODELS="${FUTURE_MODELS:-auto}"
@@ -247,6 +253,9 @@ def depth_from_filename(path: str):
     return float(f"{int(match.group(1))}.{match.group(2)}")
 
 with xr.open_dataset(infile) as ds:
+    if ("_layer_" in os.path.basename(infile) or "_zone_" in os.path.basename(infile)
+            or any(k.startswith("depth_bin_") for k in ds.attrs)):
+        raise SystemExit(f"Retired vertical product: {infile}")
     data_vars = [v for v in ds.data_vars if v not in ignored_vars]
     if not data_vars:
         raise SystemExit(f"No usable data variable found in {infile}")

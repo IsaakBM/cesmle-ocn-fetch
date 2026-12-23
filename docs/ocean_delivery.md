@@ -13,15 +13,16 @@ oxygen rebuild packages and job state remain independent.
 | `--input /path/to/ocean_downscaling_products` | Reads curated baseline, member and ensemble NetCDF files |
 | `--published-o2 8` | Requires the published oxygen receipt and the original coverage comparison for group 8. Also accepts ranges such as `0-152` after publication. |
 | `depths` | Native depth centres through 600 m, inclusive |
-| `layers` | The existing 14 depth intervals through 6,000 m, where levels exist, using thickness-weighted means |
-| Surface fields | The existing writers mirror the unbinned field into both families |
+| Surface fields | One unbinned field under `depths` per source |
 | Model counts | Individual depths only. Published oxygen count files retain their hash-checked wet masks. Counts are never averaged across layers or sent to the viewer. |
-| Shiny | Whole-window 0.05° GeoTIFFs and COGs for depths and layers |
+| Shiny | Whole-window 0.05° GeoTIFFs and COGs for individual depths and surface fields |
 
 The current model list, realizations, SSPs, windows and 17 periods come from
 the oxygen rebuild plan. The 11 supported variables come from the time audit. Diagnostic-only `zooc` is excluded.
-Pelagic generation is retired in this workflow. Existing files and historical
-runners are left intact. Current speed and ensemble statistics must already
+The archived `layers` and `pelagic` products are excluded from every format.
+Original 3D NetCDF files retain all depths. The separate `bydepth` workflow
+remains available for individual depths beyond 600 m.
+Current speed and ensemble statistics must already
 exist as validated inputs. This workflow does not calculate those fields.
 
 Use only approved input trees. Discovery describes what exists and cannot
@@ -81,7 +82,7 @@ the last progress report showing a running task.
 ## Validation and recovery
 
 Each source has a checkpoint keyed by source content, scope and code hashes.
-The worker decodes NetCDF depth and layer values against the source, checks
+The worker decodes individual-depth and surface values against the source, checks
 time coordinates, masks and spatial axes, compares Parquet coordinates and
 values, verifies viewer copies and decodes raster values with their scale.
 It checks every COG against the corresponding NetCDF. Worker logs are under
@@ -108,3 +109,36 @@ DELIVERY_TESTS=yes python3 -B scripts/tools/delivery/test_delivery.py -v
 
 The second command exercises the real export tools with small synthetic
 inputs, including a failed catalogue switch and a selective restart.
+
+## Migrating the catalogue
+
+The original workers and runners are frozen at commit `d98bbad`. See
+[the archive record](../legacy/deprecated/README.md#vertical-products).
+Installed older kits retain their original export commands. Use the updated
+workers for new deliveries. This change does not require restarting oxygen.
+
+1. Preserve the old release. A workspace with aggregated entries cannot be
+   partially refreshed. Choose a new private workspace and inventory all
+   intended inputs. Never use old layers as native depths.
+2. Reconcile each source, variable, period, grid and depth against the release
+   inventory. Include unbinned surface fields. For each viewer tree check that
+   `depths_geotiff_manifest.csv` and `geotiff_manifest.csv` describe the same
+   unique paths under `depths/`. The private worker derives its count per
+   source. The standalone COG runner takes `EXPECT_DEPTHS_ROWS` from the
+   reviewed inventory. Do not reuse the previous combined row count.
+3. Test the matching Shiny release with new indexes and caches. Confirm maps,
+   profiles and downloads before switching the active paths. Keep the previous
+   viewer catalogue intact for rollback.
+4. After approval, record the original paths, sizes and SHA-256 checksums of
+   the six retired SB5 trees matching
+   `ocean_downscaling_products_{layers,pelagic}{,_geotiff,_parquet}`. Include
+   the retired subtrees from both sample trees, their original manifests,
+   and a record of the code revision and input generation. Label historical
+   oxygen as superseded. Keep the archive outside active discovery roots,
+   for example `/home/SB5/archive/deprecated_vertical_products_<date>/`.
+5. Verify no writers or readers depend on the old paths. Prefer same-filesystem
+   moves to an unused destination preserving relative paths. Verify every file
+   against the inventory and document the reverse mapping before freezing
+   access. Restore the prior matched catalogue and viewer if validation fails.
+
+No command in this pilot moves or removes shared products.

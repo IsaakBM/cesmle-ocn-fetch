@@ -210,7 +210,13 @@ def current(workspace):
         "Unexpected catalogue pointer",
     )
     root = link.resolve(strict=True)
-    return root, cp.load(root / "catalogue.json")
+    catalogue = cp.load(root / "catalogue.json")
+    # A partial refresh must never carry archived products into the new release.
+    require(
+        all(r["item"]["families"] == ["depths"] for r in catalogue["entries"].values()),
+        "Mixed catalogue. Keep this release frozen and choose a new private workspace.",
+    )
+    return root, catalogue
 
 
 def rebase(value, tree, release):

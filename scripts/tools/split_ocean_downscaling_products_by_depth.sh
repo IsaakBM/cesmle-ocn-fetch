@@ -71,6 +71,12 @@ if [[ -z "${OUT_ROOT:-}" ]]; then
     OUT_ROOT="/home/SB5/ocean_downscaling_products_bydepth"
   fi
 fi
+for root in "$IN_ROOT" "$OUT_ROOT"; do
+  if [[ "$root" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+    echo "ERROR: Retired vertical product tree: $root" >&2
+    exit 1
+  fi
+done
 TMP_DIR="${TMP_DIR:-${OUT_ROOT}/tmp_split_bydepth}"
 MIN_DECIMALS="${MIN_DECIMALS:-3}"
 INTEGER_WIDTH="${INTEGER_WIDTH:-4}"
@@ -119,6 +125,7 @@ include_relative_path() {
     future/*)
       remainder="${rel_path#future/}"
       model="${remainder%%/*}"
+      remainder="${remainder#*/}" # model
       remainder="${remainder#*/}" # member/statistic
       remainder="${remainder#*/}" # scenario
       variable="${remainder%%/*}"
@@ -166,6 +173,7 @@ mkdir -p "${OUT_ROOT}" "${TMP_DIR}"
 find_vertical_dim() {
   local infile="$1"
   python3 - "$infile" <<'PY'
+import os
 import sys
 import xarray as xr
 
@@ -173,6 +181,9 @@ infile = sys.argv[1]
 preferred = ["depth", "depth_below_sea", "lev", "z_t"]
 
 with xr.open_dataset(infile) as ds:
+    if ("_layer_" in os.path.basename(infile) or "_zone_" in os.path.basename(infile)
+            or any(k.startswith("depth_bin_") for k in ds.attrs)):
+        raise SystemExit(f"Retired vertical product: {infile}")
     for name in preferred:
         if name in ds.dims:
             print(name)

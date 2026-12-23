@@ -41,14 +41,13 @@ from common import HERE, ROOT, b, p, require, receipt, indices, private_out, wri
 TOOLS = HERE / "workers" if (HERE / "workers").is_dir() else ROOT.parent
 WORKERS = {
     "split": "split_ocean_downscaling_products_by_depth.sh",
-    "aggregate": "aggregate_ocean_downscaling_products_by_depth_bins.sh",
     "tif": "export_ocean_downscaling_products_to_geotiff.sh",
     "parquet": "export_ocean_downscaling_products_to_parquet.sh",
     "csv": "export_ocean_downscaling_products_bydepth_to_csv.sh",
     "viewer": "stage_ocean_downscaling_sample_products.sh",
     "cog": "create_cog_sample_products.sh",
 }
-FAMILIES = ("depths", "bydepth", "layers", "pelagic")
+FAMILIES = ("depths", "bydepth")
 
 
 def sources(i):
@@ -60,15 +59,11 @@ def sources(i):
 
 
 def formats(key, family, token):
+    require(family in FAMILIES, "Expected individual depths")
     choices = ["nc", "tif", "parquet"]
     if family == "bydepth":
         choices.append("csv")
-    if (
-        not token
-        and family in ("depths", "layers")
-        and "0p05" in key
-        and not key.endswith("model_count")
-    ):
+    if not token and family == "depths" and "0p05" in key and not key.endswith("model_count"):
         choices.extend(["viewer", "cog"])
     return choices
 
@@ -166,6 +161,7 @@ def decode(path, values, field, x, y, cog=False):
 
 
 def generate(out, source, relative, family, selected, expected):
+    require(family in FAMILIES, "Expected individual depths")
     out = out.resolve()
     require(p.sha(source) == expected, "Source changed since publication")
     raw = out / "ocean_downscaling_products"
@@ -186,20 +182,14 @@ def generate(out, source, relative, family, selected, expected):
         )
         require(first == field, "Scientific variable must precede support flags")
         levels = ds["depth"][:]
-    # The tree contains exactly one checked oxygen source. The legacy variable
-    # selector reads the scenario slot for this member-directory layout.
+    # The private tree contains exactly one checked oxygen source.
     options = dict(IN_ROOT=raw, OUT_ROOT=ncroot, VARS="auto")
-    if family in ("depths", "bydepth"):
-        worker(out, "split", MAX_DEPTH_M="600" if family == "depths" else "all", **options)
-    else:
-        worker(out, "aggregate", BIN_SET="fine" if family == "layers" else "pelagic", **options)
+    worker(out, "split", MAX_DEPTH_M="600" if family == "depths" else "all", **options)
     products = list(ncroot.rglob("*.nc"))
-    require(products, "Empty export")
-    if family in ("depths", "bydepth"):
-        require(
-            len(products) == sum(z <= 600 or family == "bydepth" for z in levels),
-            "Missing depth slice",
-        )
+    require(
+        products and len(products) == sum(z <= 600 or family == "bydepth" for z in levels),
+        "Missing depth slice",
+    )
     for name, dest in (("tif", tif), ("parquet", parquet), ("csv", text)):
         if name in selected:
             worker(out, name, IN_ROOT=ncroot, OUT_ROOT=dest)
@@ -210,20 +200,11 @@ def generate(out, source, relative, family, selected, expected):
             STAGE_ROOT=viewer,
             PRODUCT_FAMILIES=family,
             DRY_RUN="no",
-            LAYERS_SOURCE_ROOT=tif,
-            PELAGIC_SOURCE_ROOT=tif,
             DEPTHS_SOURCE_ROOT=tif,
         )
     if "cog" in selected:
         # Whole-catalogue row expectations do not apply to a private subset.
         # Decode every COG and compare its contents with the NetCDF below.
-        manifests = viewer / "manifests"
-        other = "layers" if family == "depths" else "depths"
-        # A single family has a zero-row companion manifest in this private tree.
-        with (manifests / "geotiff_manifest.csv").open() as stream:
-            header = next(csv.reader(stream))
-        with (manifests / (other + "_geotiff_manifest.csv")).open("x", newline="") as stream:
-            csv.writer(stream).writerow(header)
         worker(
             out,
             "cog",
@@ -231,9 +212,7 @@ def generate(out, source, relative, family, selected, expected):
             COG_ROOT=cog,
             VALIDATE="no",
             WRITE_MANIFESTS="yes",
-            EXPECT_LAYERS_ROWS=len(products) if family == "layers" else 0,
-            EXPECT_DEPTHS_ROWS=len(products) if family == "depths" else 0,
-            EXPECT_COMBINED_ROWS=len(products),
+            EXPECT_DEPTHS_ROWS=len(products),
         )
     os.environ["GDAL_PAM_ENABLED"] = "NO"
     for file in products:

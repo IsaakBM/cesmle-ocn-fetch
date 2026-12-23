@@ -37,8 +37,7 @@ The easiest way to understand the repository is to read it in this order:
    - historical CESM to GLORYS reproduction workflow
 4. **Curated product pipeline**
    - organize final products
-   - create fine layers
-   - create pelagic layers
+   - split individual depths and retain surface fields
    - export parquet, GeoTIFF, or CSV outputs
 
 If you only need the current logic, focus first on:
@@ -63,7 +62,7 @@ At the highest level, the repository has two kinds of workflows:
 
 2. **Curated delivery workflows**
    - reorganize final NetCDF outputs into delivery trees
-   - aggregate depth-layer or pelagic products
+   - extract individual depths and retain surface fields
    - export delivery-ready parquet, GeoTIFF, or CSV products
 
 The current scientific branches are:
@@ -208,20 +207,13 @@ The current curated-product chain is:
 1. [run_organize_ocean_downscaling_products.sh](scripts/runners/products/run_organize_ocean_downscaling_products.sh)
 2. [run_derive_current_speed_products.sh](scripts/runners/products/run_derive_current_speed_products.sh)
 3. [run_build_ocean_downscaling_ensemble_products.sh](scripts/runners/products/run_build_ocean_downscaling_ensemble_products.sh)
-4. [run_aggregate_ocean_downscaling_products_fine_layers.sh](scripts/runners/products/run_aggregate_ocean_downscaling_products_fine_layers.sh)
-5. [run_aggregate_ocean_downscaling_products_pelagic_layers.sh](scripts/runners/products/run_aggregate_ocean_downscaling_products_pelagic_layers.sh)
-6. [run_export_ocean_downscaling_products_layers_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_layers_to_parquet.sh)
-7. [run_export_ocean_downscaling_products_pelagic_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_pelagic_to_parquet.sh)
-8. [run_export_ocean_downscaling_products_layers_to_geotiff.sh](scripts/runners/products/run_export_ocean_downscaling_products_layers_to_geotiff.sh)
-9. [run_export_ocean_downscaling_products_pelagic_to_geotiff.sh](scripts/runners/products/run_export_ocean_downscaling_products_pelagic_to_geotiff.sh)
-10. [run_stage_ocean_downscaling_sample_products.sh](scripts/runners/products/run_stage_ocean_downscaling_sample_products.sh)
+4. [Split individual depths](scripts/runners/products/run_split_ocean_downscaling_products_by_depth.sh) with `MAX_DEPTH_M=600 GEOTIFF=yes` for bounded delivery.
+5. [Export Parquet](scripts/runners/products/run_export_ocean_downscaling_products_depths_to_parquet.sh) with the same depth limit.
+6. [Stage viewer GeoTIFFs](scripts/runners/products/run_stage_ocean_downscaling_sample_products.sh) and [create COGs](scripts/runners/products/run_create_cog_sample_products.sh) in fresh trees.
 
-Optional individual-depth products can also be derived from the same curated
-3D tree with [run_split_ocean_downscaling_products_by_depth.sh](scripts/runners/products/run_split_ocean_downscaling_products_by_depth.sh).
-Set `MAX_DEPTH_M=600` and `GEOTIFF=yes` to create shallow individual-depth
-NetCDF and GeoTIFF products for species workflows.
-The resulting depth NetCDF tree can be exported to Parquet with
-[run_export_ocean_downscaling_products_depths_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_depths_to_parquet.sh).
+The [private delivery pilot](docs/ocean_delivery.md) automates the export steps
+from verified inputs. The original 3D files retain all native levels. Historical
+vertical aggregations are [archived](legacy/deprecated/README.md#vertical-products).
 
 ## Purpose
 
@@ -278,7 +270,7 @@ failure by silently filling months, switching members, or converting scientific 
 
 ### Current-model selection in product processing
 
-Organization, layer/depth generation, and CSV/Parquet/GeoTIFF exports now exclude
+Organization, individual-depth generation, and CSV/Parquet/GeoTIFF exports now exclude
 `cesm_f09_g16` and `legacy_downscaled_rcp85` by default. The exclusions apply in
 both runners and tools, including direct inputs inside a `future/<model>` subtree.
 Organization also applies them to its old-layout fallback. Existing files are
@@ -335,9 +327,9 @@ retains existing vertical outputs and explicitly reports that freshness was not
 verified. Source/settings freshness checks remain separate work; protected exporter writes
 are described below and do not certify existing products as current.
 
-### Protected layer, depth, and delivery writes
+### Protected depth and delivery writes
 
-The fine/pelagic layer tool, depth splitter, and CSV/Parquet/GeoTIFF exporters now
+The depth splitter and CSV/Parquet/GeoTIFF exporters
 write replacements into unique temporary workspaces beside each destination. Each
 output has an exclusive `.lock` directory. A writer never removes someone else's
 lock, and only publishes its candidate after format-specific readback succeeds:
@@ -383,7 +375,7 @@ The current cleanup and hardening work proceeds in this order:
 
 1. Safe publication for preparation and delivery outputs.
    This is implemented for daily download coverage, monthly preparation,
-   vertical interpolation, layer/depth NetCDF products, CSV, Parquet, and
+   vertical interpolation, individual-depth NetCDF products, CSV, Parquet, and
    GeoTIFF exports.
 2. Naming and role reconciliation.
    Before adding freshness/provenance records, reassess whether active path names,
@@ -424,7 +416,7 @@ Never remove a lock while its writer could still be active.
    prerequisites. For mixed selections, climatology needs monthly jobs for 2D
    fields and vertical jobs for 3D fields. `zooc` currently stops at delta.
 5. Organize the accepted products; derive per-model current speed before its
-   ensemble, then generate required depth/layer/pelagic and delivery products.
+   ensemble, then generate required individual-depth and surface products.
 6. Validate the release and record its provenance as described below.
 
 The helper defaults to `RUN=no` for submission commands. The runbook contains a
@@ -563,8 +555,6 @@ cesmle-ocn-fetch/
 │   │   ├── ipcc_esgf_to_hindcast/
 │   │   │   └── run_add_anomaly_to_baseline_with_coastal_fill.sh
 │   │   └── products/
-│   │       ├── run_aggregate_ocean_downscaling_products_fine_layers.sh
-│   │       ├── run_aggregate_ocean_downscaling_products_pelagic_layers.sh
 │   │       ├── run_audit_ocean_downscaling_product_integrity.sh
 │   │       ├── run_audit_ocean_downscaling_product_values.sh
 │   │       ├── run_build_ocean_downscaling_ensemble_products.sh
@@ -572,17 +562,13 @@ cesmle-ocn-fetch/
 │   │       ├── run_derive_current_speed_products.sh
 │   │       ├── run_export_ocean_downscaling_products_bydepth_to_csv.sh
 │   │       ├── run_export_ocean_downscaling_products_depths_to_parquet.sh
-│   │       ├── run_export_ocean_downscaling_products_layers_to_geotiff.sh
-│   │       ├── run_export_ocean_downscaling_products_layers_to_parquet.sh
-│   │       ├── run_export_ocean_downscaling_products_pelagic_to_geotiff.sh
-│   │       ├── run_export_ocean_downscaling_products_pelagic_to_parquet.sh
+│   │       ├── run_ocean_delivery.slurm.sh
 │   │       ├── run_organize_ocean_downscaling_products.sh
 │   │       ├── run_remap_hindcast_baseline_to_0p05.sh
 │   │       ├── run_remap_hindcast_baseline_to_0p05_glorys_coast.sh
 │   │       ├── run_split_ocean_downscaling_products_by_depth.sh
 │   │       └── run_stage_ocean_downscaling_sample_products.sh
 │   └── tools/
-│       ├── aggregate_ocean_downscaling_products_by_depth_bins.sh
 │       ├── audit_downscaled_products.sh
 │       ├── audit_ocean_downscaling_product_integrity.sh
 │       ├── audit_ocean_downscaling_product_values.sh
@@ -590,6 +576,7 @@ cesmle-ocn-fetch/
 │       ├── build_ocean_downscaling_ensemble_products.sh
 │       ├── create_cog_sample_products.sh
 │       ├── derive_current_speed_products.sh
+│       ├── delivery/
 │       ├── export_ocean_downscaling_products_bydepth_to_csv.sh
 │       ├── export_ocean_downscaling_products_to_geotiff.sh
 │       ├── export_ocean_downscaling_products_to_parquet.sh
@@ -799,26 +786,6 @@ packaging/export/organization steps than as reusable scientific operators.
     `GEOTIFF=yes`, reusing
     [export_ocean_downscaling_products_to_geotiff.sh](scripts/tools/export_ocean_downscaling_products_to_geotiff.sh)
 
-- [aggregate_ocean_downscaling_products_by_depth_bins.sh](scripts/tools/aggregate_ocean_downscaling_products_by_depth_bins.sh)
-  - reads curated 3D products from:
-    `/home/SB5/ocean_downscaling_products`
-  - writes aggregated layer products into one of:
-    `/home/SB5/ocean_downscaling_products_layers`
-    `/home/SB5/ocean_downscaling_products_pelagic`
-  - is designed to run on subtree-specific inputs such as `baseline/<var>` or
-    `future/<model>/<realization>/<scenario>/<var>`, while still
-    parallelizing across files inside that subtree
-  - supports two bin sets:
-    - fine depth intervals such as `0-25 m`, `25-50 m`, `50-100 m`
-    - broad pelagic zones such as `epipelagic`, `mesopelagic`,
-      `bathypelagic`, `abyssopelagic`
-  - computes thickness-weighted vertical means using explicit vertical bounds
-    when present, or reconstructed bounds from depth centers when bounds are
-    absent
-  - writes one NetCDF file per configured depth bin
-  - this is the current active derived-product workflow for vertical layer
-    products
-
 - [export_ocean_downscaling_products_bydepth_to_csv.sh](scripts/tools/export_ocean_downscaling_products_bydepth_to_csv.sh)
   - reads by-depth NetCDF files from:
     `/home/SB5/ocean_downscaling_products_bydepth`
@@ -832,12 +799,8 @@ packaging/export/organization steps than as reusable scientific operators.
 
 - [export_ocean_downscaling_products_to_geotiff.sh](scripts/tools/export_ocean_downscaling_products_to_geotiff.sh)
   - reads 2D NetCDF products from trees such as:
-    `/home/SB5/ocean_downscaling_products_layers`
-    `/home/SB5/ocean_downscaling_products_pelagic`
     `/home/SB5/ocean_downscaling_products_depths`
   - mirrors them into compressed GeoTIFF trees such as:
-    `/home/SB5/ocean_downscaling_products_layers_geotiff`
-    `/home/SB5/ocean_downscaling_products_pelagic_geotiff`
     `/home/SB5/ocean_downscaling_products_depths_geotiff`
   - encodes floating-point values as integers:
     `stored_value = round(real_value * scale_factor)`
@@ -2177,7 +2140,7 @@ Notes:
   variable, window, and resolution
 - ensemble products preserve the same grammar with `ensemble` as the model and
   `model_mean`, `model_sd`, or `model_count` in the realization/statistic slot
-- downstream depth, layer, pelagic, GeoTIFF, Parquet, and by-depth CSV runners
+- downstream individual-depth, GeoTIFF, Parquet, and by-depth CSV runners
   accept `FUTURE_MODELS="<model1> ... ensemble"` and
   `EXCLUDE_FUTURE_MODELS="<model>"` so derived products can include the CMIP6
   model branches plus ensemble products while explicitly skipping legacy
@@ -2280,162 +2243,27 @@ Notes:
 - this root is now the default `BASELINE_ROOT` for the IPCC/ESGF-to-hindcast
   coastal-fill downscaling runners
 
-### Curated depth-layer NetCDF tree
-
-Built with:
-
-- [aggregate_ocean_downscaling_products_by_depth_bins.sh](scripts/tools/aggregate_ocean_downscaling_products_by_depth_bins.sh)
-- [run_aggregate_ocean_downscaling_products_fine_layers.sh](scripts/runners/products/run_aggregate_ocean_downscaling_products_fine_layers.sh)
-
-Expected output root:
-
-```text
-/home/SB5/ocean_downscaling_products_layers/
-├── baseline/
-│   └── <var>/<resolution>/
-└── future/
-    └── <model>/<realization>/<scenario>/<var>/<window>/<resolution>/
-```
-
-Notes:
-
-- mirrors the curated `baseline/future` structure, including model,
-  realization/member/statistic, scenario, window, and resolution for future
-  products
-- each 3D NetCDF file becomes one NetCDF file per fine depth interval
-- the runner submits one job per main subtree:
-  - `baseline/<var>`
-  - `future/<model>`
-- within each submitted job, the tool still parallelizes over files
-- `VARS`, `INCLUDE_BASELINE`, and `INCLUDE_FUTURE` can limit regeneration to
-  one variable and scope; this is useful for refreshing a derived product
-  without rebuilding every layer
-- `OVERWRITE=no` by default skips existing layer products; set
-  `OVERWRITE=yes` to refresh them
-- current intervals are left-closed and right-open:
-  - `[0,25)`
-  - `[25,50)`
-  - `[50,100)`
-  - `[100,200)`
-  - `[200,400)`
-  - `[400,600)`
-  - `[600,800)`
-  - `[800,1000)`
-  - `[1000,1500)`
-  - `[1500,2000)`
-  - `[2000,3000)`
-  - `[3000,4000)`
-  - `[4000,5000)`
-  - `[5000,6000)`
-- if a bin contains multiple levels, the tool computes a thickness-weighted
-  vertical mean
-- if a bin contains one level, that level is emitted directly using the
-  layer-range filename
-- vertical weights come from explicit bounds when present, or reconstructed
-  bounds derived from the depth-center coordinate when bounds are absent
-- retained longitude, latitude, time, and other coordinates preserve their CF
-  attributes after weighted aggregation so NetCDF readers can identify the
-  spatial axes and climatology bounds
-- the tool adds output metadata including:
-  - `depth_bin_label`
-  - `depth_bin_lower_m`
-  - `depth_bin_upper_m`
-  - `depth_bin_mode`
-  - `vertical_aggregation_method`
-  - `vertical_bounds_source`
-- the current tool uses file-level parallelism and is configured to use `5`
-  CPUs per Slurm task
-- output filenames follow patterns such as:
-  - `global_ocean_biogeochemistry_hindcast_chl_clim_2006-2014_layer_0000_0025m.nc`
-  - `ipcc_esgf_CNRM-ESM2-1_ssp585_r1i1p1f2_to_hindcast_chl_downscaled_2050-2060_grid_0p05_global_layer_1000_1500m.nc`
-
-Method note:
-
-- this workflow assumes that products on the shared GLORYS-like depth grid can
-  be thickness-weighted using either explicit vertical bounds or, when those
-  bounds are absent, bounds reconstructed from the depth-center coordinate
-- that assumption applies broadly to any product using this common vertical
-  grid in the repository, not only to the downscaled products
-- for the current example files tracked in `legacy/`, explicit vertical bounds
-  were not present, so reconstructed bounds are the expected default behavior
-
-### Curated pelagic-zone NetCDF tree
-
-Built with:
-
-- [aggregate_ocean_downscaling_products_by_depth_bins.sh](scripts/tools/aggregate_ocean_downscaling_products_by_depth_bins.sh)
-- [run_aggregate_ocean_downscaling_products_pelagic_layers.sh](scripts/runners/products/run_aggregate_ocean_downscaling_products_pelagic_layers.sh)
-
-Expected output root:
-
-```text
-/home/SB5/ocean_downscaling_products_pelagic/
-├── baseline/
-│   └── <var>/<resolution>/
-└── future/
-    └── <model>/<realization>/<scenario>/<var>/<window>/<resolution>/
-```
-
-Notes:
-
-- mirrors the curated `baseline/future` structure, including model,
-  realization/member/statistic, scenario, window, and resolution for future
-  products
-- each 3D NetCDF file becomes one NetCDF file per pelagic zone
-- the runner submits one job per main subtree:
-  - `baseline/<var>`
-  - `future/<model>`
-- within each submitted job, the tool still parallelizes over files
-- `OVERWRITE=no` by default skips existing pelagic products; set
-  `OVERWRITE=yes` to refresh them
-- current zones are:
-  - `epipelagic` for `[0,200)`
-  - `mesopelagic` for `[200,1000)`
-  - `bathypelagic` for `[1000,4000)`
-  - `abyssopelagic` for `[4000,6000)`
-- the same weighting and single-level fallback rules used for fine layers also
-  apply here
-- the current tool uses file-level parallelism and is configured to use `5`
-  CPUs per Slurm task
-- output filenames follow patterns such as:
-  - `global_ocean_biogeochemistry_hindcast_chl_clim_2006-2014_zone_epipelagic_0000_0200m.nc`
-  - `b.e11.BRCP85C5CNBDRD.f09_g16.001.pop.h.TEMP.200601-210012.1deg_on_glorys_downscaled_thetao_2050-2060_zone_bathypelagic_1000_4000m.nc`
-
-Method note:
-
-- the same vertical-weighting assumption used for fine depth layers applies
-  here as well
-- pelagic-zone means therefore depend on either explicit vertical bounds or
-  reconstructed bounds from the shared depth-center coordinate
-
 ### Curated Parquet trees
 
 Built with:
 
 - [export_ocean_downscaling_products_to_parquet.sh](scripts/tools/export_ocean_downscaling_products_to_parquet.sh)
-- [run_export_ocean_downscaling_products_layers_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_layers_to_parquet.sh)
-- [run_export_ocean_downscaling_products_pelagic_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_pelagic_to_parquet.sh)
 - [run_export_ocean_downscaling_products_depths_to_parquet.sh](scripts/runners/products/run_export_ocean_downscaling_products_depths_to_parquet.sh)
 
 Expected output roots:
 
 ```text
-/home/SB5/ocean_downscaling_products_layers_parquet/
-/home/SB5/ocean_downscaling_products_pelagic_parquet/
 /home/SB5/ocean_downscaling_products_bydepth_parquet/
 /home/SB5/ocean_downscaling_products_depths_parquet/
 ```
 
 Notes:
 
-- mirrors the fine-layer, pelagic, or individual-depth NetCDF tree
+- mirrors the individual-depth NetCDF tree
 - exports each 2D NetCDF file to one Parquet table
 - the runners submit one job per main subtree:
   - `baseline/<var>`
   - `future/<model>`
-- layer and pelagic runners additionally split ensemble statistics by default
-  (`SPLIT_ENSEMBLE_STATS=yes`); scenario splitting is optional
-  (`SPLIT_FUTURE_SCENARIOS=no` by default)
 - within each submitted job, the tool parallelizes over files and is
   configured to use `5` CPUs per Slurm task
 - `OVERWRITE=no` by default skips existing Parquet products; set
@@ -2450,28 +2278,18 @@ Notes:
   - `y`
   - `depth`
   - `<variable>_<units>`
-- for fine-layer and pelagic exports, `depth` is a layer or zone label; for
-  individual-depth exports, `depth` is the numeric depth in meters
-- this remains the current tabular final delivery export
+- individual-depth exports record the depth in metres. Surface fields retain their surface labels.
 
-### Curated layer and pelagic GeoTIFF trees
+### Curated individual-depth GeoTIFF trees
 
 Built with:
 
 - [export_ocean_downscaling_products_to_geotiff.sh](scripts/tools/export_ocean_downscaling_products_to_geotiff.sh)
-- [run_export_ocean_downscaling_products_layers_to_geotiff.sh](scripts/runners/products/run_export_ocean_downscaling_products_layers_to_geotiff.sh)
-- [run_export_ocean_downscaling_products_pelagic_to_geotiff.sh](scripts/runners/products/run_export_ocean_downscaling_products_pelagic_to_geotiff.sh)
+- [run_split_ocean_downscaling_products_by_depth.sh](scripts/runners/products/run_split_ocean_downscaling_products_by_depth.sh) with `GEOTIFF=yes`
 
-Expected output roots:
+The bounded export mirrors `/home/SB5/ocean_downscaling_products_depths` under
+`/home/SB5/ocean_downscaling_products_depths_geotiff`.
 
-```text
-/home/SB5/ocean_downscaling_products_layers_geotiff/
-/home/SB5/ocean_downscaling_products_pelagic_geotiff/
-```
-
-Notes:
-
-- mirrors the fine-layer or pelagic NetCDF tree
 - exports each 2D NetCDF file to one compressed GeoTIFF
 - encodes floating-point values as integer rasters with:
   `stored_value = round(real_value * scale_factor)`
@@ -2500,18 +2318,10 @@ Expected output root:
 
 ```text
 /home/SB5/ocean_downscaling_sample_products_geotiff/
-├── layers/
-│   ├── baseline/<var>/0p05/*.tif
-│   └── future/<model>/<realization_or_statistic>/<scenario>/<var>/<window>/0p05/*.tif
-├── pelagic/
-│   ├── baseline/<var>/0p05/*.tif
-│   └── future/<model>/<realization_or_statistic>/<scenario>/<var>/<window>/0p05/*.tif
 ├── depths/
 │   ├── baseline/<var>/0p05/*.tif
 │   └── future/<model>/<realization_or_statistic>/<scenario>/<var>/<window>/0p05/*.tif
 └── manifests/
-    ├── layers_geotiff_manifest.csv
-    ├── pelagic_geotiff_manifest.csv
     ├── depths_geotiff_manifest.csv
     └── geotiff_manifest.csv
 ```
@@ -2519,7 +2329,7 @@ Expected output root:
 Notes:
 
 - this is a copy-only staging step for viewer deployment tests
-- it reads from the layer, pelagic, and individual-depth GeoTIFF trees
+- it reads from the individual-depth GeoTIFF tree
 - it only stages `0p05` products
 - it stages raster products only; `*.provenance.json` sidecars are kept as
   reproducibility metadata and are not copied into the viewer/sample tree
@@ -2537,8 +2347,6 @@ Notes:
   `EXCLUDE_FUTURE_MODELS="cesm_f09_g16 legacy_downscaled_rcp85"` and
   `EXCLUDE_FUTURE_SCENARIOS="rcp85"`
 - it stages filtered manifests for the copied GeoTIFFs:
-  - `layers_geotiff_manifest.csv`
-  - `pelagic_geotiff_manifest.csv`
   - `depths_geotiff_manifest.csv`
   - `geotiff_manifest.csv`
 - manifests preserve GeoTIFF scale/decode metadata so the Shiny app can recover
@@ -2552,12 +2360,9 @@ Typical commands:
 DRY_RUN=no ./scripts/runners/products/run_stage_ocean_downscaling_sample_products.sh
 ```
 
-The individual-depth source can be disabled with `STAGE_DEPTHS=no`, but the
-default is now to stage it from:
-
-```text
-/home/SB5/ocean_downscaling_products_depths_geotiff
-```
+The source defaults to `/home/SB5/ocean_downscaling_products_depths_geotiff`.
+The staging tool refuses mixed catalogues and destructive cleanup. Set
+`STAGE_ROOT` to a new directory and use it as the COG runner's `SOURCE_ROOT`.
 
 ### Shiny-viewer sample COG staging tree
 
@@ -2571,7 +2376,6 @@ Expected output root:
 ```text
 /home/SB5/ocean_downscaling_sample_products_cog/
 ├── depths/
-├── layers/
 └── manifests/
 ```
 
@@ -2581,7 +2385,7 @@ Notes:
   performance testing
 - it reads from the staged GeoTIFF sample tree:
   `/home/SB5/ocean_downscaling_sample_products_geotiff`
-- it mirrors only `layers/` and `depths/`; pelagic remains excluded
+- it mirrors only `depths/`
 - every source GeoTIFF is converted to the same relative path under the COG
   root without decoding integer-scaled scientific values to float
 - the tool prefers the GDAL `COG` driver, uses internal tiling, writes internal
@@ -2590,13 +2394,16 @@ Notes:
 - manifests are copied/updated under `manifests/`, keep the staged GeoTIFF
   fields, point staged paths at the COG tree, and add `storage_format=cog`
 - full-tree validation checks the top-level tree shape, manifest row counts,
-  excluded legacy/pelagic paths, ensemble `chl` depth bounds, a known `chl`
+  excluded historical paths, ensemble `chl` depth bounds, a known `chl`
   decoded max example, `gdalinfo`, `gdalinfo --json`, and `rio cogeo validate`
   when `rio` is available
 
-Typical commands:
+Set `COG_ROOT` to a fresh directory. Supply the expected number of viewer
+rasters from a reviewed release inventory. Export the same environment for
+the preview and the actual submission.
 
 ```bash
+export EXPECT_DEPTHS_ROWS="${REVIEWED_VIEWER_COUNT:?Set the reviewed depth count}"
 ./scripts/runners/products/run_create_cog_sample_products.sh
 DRY_RUN=no ./scripts/runners/products/run_create_cog_sample_products.sh
 ```
@@ -2798,8 +2605,6 @@ Common paths used in the current workflows include:
 - `/home/SB5/downscaled`
 - `/home/SB5/downscaled_rcp85` (legacy CESM physical downscaled root)
 - `/home/SB5/ocean_downscaling_products`
-- `/home/SB5/ocean_downscaling_products_layers`
-- `/home/SB5/ocean_downscaling_products_pelagic`
 - `/home/SB5/ocean_downscaling_products_depths`
 - `/home/SB5/tmp`
 

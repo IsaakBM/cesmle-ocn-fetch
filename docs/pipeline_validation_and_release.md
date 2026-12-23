@@ -116,9 +116,9 @@ retains existing vertical outputs and explicitly reports that freshness was not
 verified. Source/settings freshness checks remain separate work; protected exporter writes
 are described below and do not certify existing products as current.
 
-## Protected layer, depth, and delivery writes
+## Protected depth and delivery writes
 
-The fine/pelagic layer tool, depth splitter, and CSV/Parquet/GeoTIFF exporters now
+The depth splitter and CSV/Parquet/GeoTIFF exporters
 write replacements into unique temporary workspaces beside each destination. Each
 output has an exclusive `.lock` directory. A writer never removes someone else's
 lock, and only publishes its candidate after format-specific readback succeeds:
@@ -164,7 +164,7 @@ Continue the repository adjustment work in this order:
 
 1. Safe publication for preparation and delivery outputs.
    Daily coverage checks, preparation outputs, vertical interpolation outputs,
-   layer/depth NetCDF products, CSV, Parquet, and GeoTIFF exports now publish
+   individual-depth NetCDF products, CSV, Parquet, and GeoTIFF exports now publish
    through validated temporary candidates.
 2. Naming and role reconciliation.
    Reassess active path names, runner names, headers, and README descriptions
@@ -276,7 +276,7 @@ The configured diagnostic-only `zooc` branch may be absent; existing custom zooc
 products remain discoverable. Retired legacy fallback is not used for an unrelated
 explicit model selection.
 
-Organization and layer/depth/CSV/Parquet/GeoTIFF delivery default to excluding
+Organization and individual-depth/CSV/Parquet/GeoTIFF delivery default to excluding
 `cesm_f09_g16` and `legacy_downscaled_rcp85`, including direct model-subtree inputs
 and organizer legacy fallback. New models remain discoverable under `auto`; use
 explicit reviewed model lists for releases. Exclusions win over inclusion lists.

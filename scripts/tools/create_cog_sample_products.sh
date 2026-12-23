@@ -11,7 +11,7 @@
 #
 #  Purpose:
 #    - Read the staged Shiny-viewer GeoTIFF sample product tree
-#    - Mirror layers/ and depths/ into a parallel Cloud Optimized GeoTIFF tree
+#    - Mirror depths/ into a parallel Cloud Optimized GeoTIFF tree
 #    - Preserve integer-scaled stored values and GeoTIFF metadata
 #    - Copy/update manifests for the COG tree
 #    - Validate the expected product-tree shape, manifest counts, COG layout,
@@ -30,7 +30,7 @@ shopt -s nullglob
 #   COG_ROOT          : parallel COG sample tree
 #                       (default: /home/SB5/ocean_downscaling_sample_products_cog)
 #   RELATIVE_PREFIX   : optional subtree relative to SOURCE_ROOT to convert
-#                       examples: layers, depths/future/ensemble/model_sd
+#                       examples: depths, depths/future/ensemble/model_sd
 #   FILE_LIST         : optional newline-delimited source file list
 #   TMP_DIR           : temp/bookkeeping directory
 #                       (default: ${TMPDIR:-/tmp}/create_cog_sample_products)
@@ -68,15 +68,8 @@ shopt -s nullglob
 #                       (default: yes)
 #   VALIDATE_RIO      : auto | yes | no
 #                       (default: auto)
-#   EXPECT_LAYERS_ROWS
-#                     : expected layers manifest rows
-#                       (default: 7360)
-#   EXPECT_DEPTHS_ROWS
-#                     : expected depths manifest rows
-#                       (default: 16648)
-#   EXPECT_COMBINED_ROWS
-#                     : expected combined manifest rows
-#                       (default: 24008)
+#   EXPECT_DEPTHS_ROWS: reviewed depth inventory size for full manifests and validation
+#   EXPECT_COMBINED_ROWS: if set, must match EXPECT_DEPTHS_ROWS
 #   CHL_MAX_DEPTH_M   : maximum intended ensemble chl depth in meters
 #                       (default: 541.089)
 #   CHL_EXAMPLE_REL   : relative path for known chl validation example
@@ -103,11 +96,31 @@ CONVERT_FILES="${CONVERT_FILES:-yes}"
 WRITE_MANIFESTS="${WRITE_MANIFESTS:-yes}"
 VALIDATE="${VALIDATE:-yes}"
 VALIDATE_RIO="${VALIDATE_RIO:-auto}"
-EXPECT_LAYERS_ROWS="${EXPECT_LAYERS_ROWS:-7360}"
-EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-16648}"
-EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-24008}"
+EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-}"
+EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-$EXPECT_DEPTHS_ROWS}"
 CHL_MAX_DEPTH_M="${CHL_MAX_DEPTH_M:-541.089}"
 CHL_EXAMPLE_REL="${CHL_EXAMPLE_REL:-depths/future/ensemble/model_sd/ssp585/chl/2090-2100/0p05/ocean_downscaling_ensemble_model_sd_chl_ssp585_2090-2100_0p05_depth_0130p666m.tif}"
+
+# Keep archived trees intact, including when an old environment requests cleanup.
+for root in "$SOURCE_ROOT" "$COG_ROOT"; do
+  for retired in layers pelagic; do
+    for path in "$root/$retired" "$root/manifests/${retired}_geotiff_manifest.csv"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        echo "ERROR: Mixed catalogue at $root. Choose a fresh depths-only tree." >&2
+        exit 1
+      fi
+    done
+  done
+done
+if [[ -n "${EXPECT_LAYERS_ROWS:-}" || "$EXPECT_COMBINED_ROWS" != "$EXPECT_DEPTHS_ROWS" ]]; then
+  echo "ERROR: Both viewer manifests must describe the same individual depths." >&2
+  exit 1
+fi
+if [[ "$WRITE_MANIFESTS" == yes || "$VALIDATE" == yes ]] &&
+   [[ -z "${RELATIVE_PREFIX:-}" && -z "${FILE_LIST:-}" && ! "$EXPECT_DEPTHS_ROWS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: Set EXPECT_DEPTHS_ROWS from the reviewed individual-depth inventory." >&2
+  exit 1
+fi
 
 case "${OVERWRITE}" in yes|no) ;; *) echo "ERROR: OVERWRITE must be yes or no"; exit 1 ;; esac
 case "${DRY_RUN}" in yes|no) ;; *) echo "ERROR: DRY_RUN must be yes or no"; exit 1 ;; esac
@@ -169,7 +182,7 @@ fi
 
 if [[ "${DRY_RUN}" == "no" ]]; then
   mkdir -p "${COG_ROOT}" "${TMP_DIR}"
-  mkdir -p "${COG_ROOT}/layers" "${COG_ROOT}/depths"
+  mkdir -p "${COG_ROOT}/depths"
   if [[ "${WRITE_MANIFESTS}" == "yes" ]]; then
     mkdir -p "${COG_ROOT}/manifests"
   fi
@@ -181,13 +194,13 @@ include_source_file() {
   local file="$1" rel
   rel="${file#${SOURCE_ROOT}/}"
   case "${rel}" in
-    layers/*.tif|layers/*.tiff|depths/*.tif|depths/*.tiff) ;;
+    depths/*.tif|depths/*.tiff) ;;
     *) return 1 ;;
   esac
   case "$(basename "${file}")" in
-    .DS_Store|._*|*.aux.xml) return 1 ;;
+    *_layer_*|*_zone_*|.DS_Store|._*|*.aux.xml) return 1 ;;
   esac
-  [[ "${rel}" == *"/pelagic/"* || "${rel}" == pelagic/* ]] && return 1
+  [[ "/$rel/" != */../* && "/$rel/" != */pelagic/* && "/$rel/" != */layers/* ]] || return 1
   if [[ -n "${RELATIVE_PREFIX}" ]]; then
     [[ "${rel}" == "${RELATIVE_PREFIX}" || "${rel}" == "${RELATIVE_PREFIX}/"* ]] || return 1
   fi
@@ -208,7 +221,7 @@ collect_files() {
       include_source_file "${file}" && printf '%s\n' "${file}"
     done < "${FILE_LIST}"
   else
-    find "${SOURCE_ROOT}/layers" "${SOURCE_ROOT}/depths" \
+    find "${SOURCE_ROOT}/depths" \
       -type f \
       \( -name "*.tif" -o -name "*.tiff" \) \
       ! -name ".DS_Store" \
@@ -325,7 +338,6 @@ write_manifests() {
   "${PYTHON}" - \
     "${SOURCE_ROOT}" \
     "${COG_ROOT}" \
-    "${EXPECT_LAYERS_ROWS}" \
     "${EXPECT_DEPTHS_ROWS}" \
     "${EXPECT_COMBINED_ROWS}" <<'PY'
 import csv
@@ -333,9 +345,8 @@ import os
 import sys
 import tempfile
 
-source_root, cog_root, expect_layers, expect_depths, expect_combined = sys.argv[1:6]
+source_root, cog_root, expect_depths, expect_combined = sys.argv[1:]
 expected = {
-    "layers_geotiff_manifest.csv": int(expect_layers),
     "depths_geotiff_manifest.csv": int(expect_depths),
     "geotiff_manifest.csv": int(expect_combined),
 }
@@ -353,20 +364,15 @@ def read_manifest(name):
         return list(reader), list(reader.fieldnames or [])
 
 
-def row_points_to_kept_tree(row):
-    pieces = [
-        row.get("product_type", ""),
-        row.get("staged_relative_path", ""),
-        row.get("relative_path", ""),
-        row.get("source_relative_path", ""),
-        row.get("geotiff_file", ""),
-        row.get("staged_file", ""),
-    ]
-    text = "/".join(str(piece) for piece in pieces)
-    if "pelagic" in text:
-        return False
-    rel = row.get("staged_relative_path") or row.get("relative_path") or row.get("source_relative_path")
-    return rel.startswith("layers/") or rel.startswith("depths/")
+def depth_path(row):
+    rel = row.get("staged_relative_path", "")
+    parts = rel.split("/")
+    if (row.get("product_type") != "depths" or parts[0] != "depths"
+            or set(parts) & {"", ".", "..", "layers", "pelagic"}
+            or "_layer_" in rel or "_zone_" in rel
+            or not rel.endswith((".tif", ".tiff"))):
+        raise SystemExit(f"Invalid individual-depth manifest row: {rel}")
+    return rel
 
 
 def update_row(row):
@@ -405,12 +411,18 @@ def write_manifest(name, rows, fields):
     print(f"[MANIFEST] {out_path} rows={len(rows)}")
 
 
+checked = {}
 for name, expected_rows in expected.items():
     rows, fields = read_manifest(name)
-    rows = [update_row(dict(row)) for row in rows if row_points_to_kept_tree(row)]
-    if len(rows) != expected_rows:
-        raise SystemExit(f"{name} row count mismatch: got {len(rows)}, expected {expected_rows}")
-    write_manifest(name, rows, fields)
+    paths = {depth_path(row) for row in rows}
+    if len(rows) != expected_rows or len(paths) != expected_rows:
+        raise SystemExit(f"{name} expected {expected_rows} unique depths, got {len(paths)}")
+    if checked and rows != checked["depths_geotiff_manifest.csv"][0]:
+        raise SystemExit("Combined and depth manifests disagree")
+    checked[name] = rows, fields
+
+for name, (rows, fields) in checked.items():
+    write_manifest(name, [update_row(dict(row)) for row in rows], fields)
 PY
 }
 
@@ -426,7 +438,6 @@ validate_tree_and_manifests() {
 
   "${PYTHON}" - \
     "${COG_ROOT}" \
-    "${EXPECT_LAYERS_ROWS}" \
     "${EXPECT_DEPTHS_ROWS}" \
     "${EXPECT_COMBINED_ROWS}" \
     "${CHL_MAX_DEPTH_M}" \
@@ -437,14 +448,13 @@ import os
 import re
 import sys
 
-cog_root, expect_layers, expect_depths, expect_combined, chl_max_depth, chl_example_rel = sys.argv[1:7]
+cog_root, expect_depths, expect_combined, chl_max_depth, chl_example_rel = sys.argv[1:]
 expected_counts = {
-    "layers_geotiff_manifest.csv": int(expect_layers),
     "depths_geotiff_manifest.csv": int(expect_depths),
     "geotiff_manifest.csv": int(expect_combined),
 }
-allowed_top = {"layers", "depths", "manifests"}
-banned = ("pelagic", "rcp85", "cesm_f09_g16", "legacy_downscaled_rcp85")
+allowed_top = {"depths", "manifests"}
+banned = ("layers/", "pelagic", "_layer_", "_zone_", "rcp85", "cesm_f09_g16", "legacy_downscaled_rcp85")
 depth_limit = float(chl_max_depth)
 
 top = set(os.listdir(cog_root))
@@ -465,12 +475,21 @@ for dirpath, dirnames, filenames in os.walk(cog_root):
             if token in rel:
                 raise SystemExit(f"Banned path token found in COG tree: {token}: {rel}")
 
+rasters = {
+    os.path.relpath(os.path.join(folder, name), cog_root)
+    for folder, _, files in os.walk(os.path.join(cog_root, "depths"))
+    for name in files if name.endswith((".tif", ".tiff"))
+}
 for name, expected in expected_counts.items():
     path = os.path.join(cog_root, "manifests", name)
     if not os.path.isfile(path):
         raise SystemExit(f"Missing COG manifest: {path}")
     with open(path, newline="") as handle:
         rows = list(csv.DictReader(handle))
+    if (any(r.get("product_type") != "depths" for r in rows)
+            or {r.get("staged_relative_path") for r in rows} != rasters
+            or len(rasters) != expected):
+        raise SystemExit(f"{name} does not match individual-depth rasters")
     if len(rows) != expected:
         raise SystemExit(f"{name} row count mismatch: got {len(rows)}, expected {expected}")
     for row in rows:
@@ -532,7 +551,7 @@ echo "============================================================"
 echo "Creating COG sample products"
 echo "SOURCE ROOT   : ${SOURCE_ROOT}"
 echo "COG ROOT      : ${COG_ROOT}"
-echo "REL PREFIX    : ${RELATIVE_PREFIX:-<all layers/depths>}"
+echo "REL PREFIX    : ${RELATIVE_PREFIX:-<all depths>}"
 echo "TMP DIR       : ${TMP_DIR}"
 echo "GDAL COG      : ${USE_COG_DRIVER}"
 echo "COMPRESS      : ${COG_COMPRESS}"

@@ -10,7 +10,7 @@
 #  Use at your own risk. Caveat emptor.
 #
 #  Purpose:
-#    - Read curated aggregated or individual-depth NetCDF products from a
+#    - Read curated surface or individual-depth NetCDF products from a
 #      mirrored product tree
 #    - Mirror the same structure into a Parquet tree
 #    - Export each 2D NetCDF file to a columnar Parquet table
@@ -75,8 +75,14 @@ shopt -s nullglob
 #                      including IN_ROOT inside a future/model subtree
 #                      (default: cesm_f09_g16 legacy_downscaled_rcp85; empty clears)
 # ==============================================================================
-IN_ROOT="${IN_ROOT:-/home/SB5/ocean_downscaling_products_layers}"
-OUT_ROOT="${OUT_ROOT:-/home/SB5/ocean_downscaling_products_layers_parquet}"
+IN_ROOT="${IN_ROOT:-/home/SB5/ocean_downscaling_products_depths}"
+OUT_ROOT="${OUT_ROOT:-/home/SB5/ocean_downscaling_products_depths_parquet}"
+for root in "$IN_ROOT" "$OUT_ROOT"; do
+  if [[ "$root" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+    echo "ERROR: Retired vertical product tree: $root" >&2
+    exit 1
+  fi
+done
 TMP_DIR="${TMP_DIR:-${OUT_ROOT}/tmp_export_parquet}"
 DROP_MISSING="${DROP_MISSING:-yes}"
 PARQUET_PYTHON="${PARQUET_PYTHON:-/home/ibrito/venvs/parquet_export/bin/python}"
@@ -368,6 +374,9 @@ def should_convert_future_uo_uvel_to_m_s(path: str):
     return "uvel" in lower_path
 
 with xr.open_dataset(infile) as ds:
+    if ("_layer_" in os.path.basename(infile) or "_zone_" in os.path.basename(infile)
+            or any(k.startswith("depth_bin_") for k in ds.attrs)):
+        raise SystemExit(f"Retired vertical product: {infile}")
     data_vars = [v for v in ds.data_vars if not is_ignored_var(v)]
     if not data_vars:
         raise SystemExit(f"No usable data variable found in {infile}")
@@ -425,17 +434,7 @@ with xr.open_dataset(infile) as ds:
     value_column = f"{main_var}_{units}"
 
     base = os.path.basename(infile)
-    depth_value = None
-    match = re.search(r"_(layer|zone)_([A-Za-z0-9]+(?:_[0-9]{4}_[0-9]{4}m)|[0-9]{4}_[0-9]{4}m)\.nc$", base)
-    if match:
-        depth_value = match.group(2)
-    else:
-        for attr_name in ["depth_bin_label", "depth_bin_lower_m", "depth_bin_upper_m"]:
-            if attr_name in ds.attrs:
-                depth_value = str(ds.attrs[attr_name])
-                break
-    if depth_value is None:
-        depth_value = scalar_depth_from_dataset(ds)
+    depth_value = scalar_depth_from_dataset(ds)
     if depth_value is None:
         depth_value = depth_from_filename(base)
     if depth_value is None:

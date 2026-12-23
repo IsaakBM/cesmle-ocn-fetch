@@ -109,7 +109,11 @@ class Controls(Sandbox):
         for i in range(153):
             self.assertEqual(len(exports.sources(i)), 16)
         self.assertNotIn("cog", exports.formats("0p05/model_count", "depths", ""))
-        self.assertNotIn("viewer", exports.formats("0p05/model_mean", "layers", "DJF"))
+        self.assertNotIn("viewer", exports.formats("0p05/model_mean", "depths", "DJF"))
+        self.assertEqual(exports.FAMILIES, ("depths", "bydepth"))
+        for retired in ("layers", "pelagic"):
+            with self.assertRaises(ValueError):
+                exports.formats("0p05/model_mean", retired, "")
 
 
 # ==============================================================================

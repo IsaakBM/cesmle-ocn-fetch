@@ -58,3 +58,18 @@ worker, because that would change the calculation and output layout.
 
 See the [audit report](../../docs/code_lifecycle_audit_2026-09-12.md) for evidence,
 retained alternatives, inventory, and validation limits.
+
+## Vertical products
+
+The last complete implementation of `layers` and `pelagic` is commit
+`d98bbad4b3e44b7fcfe8db85b669e161f318e27d` (local tag
+`archive/vertical-products-d98bbad`). This directory preserves the original
+aggregation worker, two aggregation runners and four GeoTIFF and Parquet
+runners under their original relative paths. For historical reproduction,
+use the full commit, including its shared writers, manifests and tests.
+The archived runners contain original cluster paths. Keep them out of
+production and isolate all inputs and destinations before reproduction.
+
+Active delivery retains native levels and surface fields. See
+[the catalogue migration procedure](../../docs/ocean_delivery.md#migrating-the-catalogue)
+for preserving historical data and manifests independently of Git.

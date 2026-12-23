@@ -11,10 +11,8 @@
 #
 #  Purpose:
 #    - Copy a small Shiny-viewer-ready sample product tree from curated
-#      layer and individual-depth product outputs by default
+#      individual-depth and surface product outputs
 #    - Preserve the viewer product layout:
-#        layers/baseline/<variable>/<resolution>/*
-#        layers/future/<model>/<realization_or_statistic>/<scenario>/<variable>/<window>/<resolution>/*
 #        depths/baseline/<variable>/<resolution>/*
 #        depths/future/<model>/<realization_or_statistic>/<scenario>/<variable>/<window>/<resolution>/*
 #    - Restrict sample staging to one resolution, usually 0p05
@@ -32,17 +30,10 @@ shopt -s nullglob
 
 # ==============================================================================
 # Optional env vars
-#   LAYERS_SOURCE_ROOT  : fine-layer product source root
-#                         (default: /home/SB5/ocean_downscaling_products_layers_geotiff)
-#   PELAGIC_SOURCE_ROOT : pelagic product source root
-#                         (default: /home/SB5/ocean_downscaling_products_pelagic_geotiff)
 #   DEPTHS_SOURCE_ROOT  : individual-depth product source root
 #                         (default: /home/SB5/ocean_downscaling_products_depths_geotiff)
 #   STAGE_ROOT          : output root that will contain selected product branches
 #                         (default: /home/SB5/ocean_downscaling_sample_products_geotiff)
-#   PRODUCT_FAMILIES    : space-separated product families to stage
-#                         supported: layers pelagic depths
-#                         (default: layers depths)
 #   RESOLUTION          : resolution directory to copy
 #                         (default: 0p05)
 #   MEMBER              : retained for compatibility with older runners
@@ -65,16 +56,6 @@ shopt -s nullglob
 #                         yes -> create filtered staged manifest CSVs
 #                         no  -> skip manifest staging
 #                         (default: yes)
-#   CLEAN_STAGE_ROOT    : yes | no
-#                         yes -> remove existing staged layers/, pelagic/,
-#                                depths/, and manifests/ before copying; this
-#                                also removes retired staged pelagic outputs
-#                         no  -> leave unrelated existing staged files in place
-#                         (default: no)
-#   STAGE_DEPTHS        : yes | no
-#                         retained for compatibility; PRODUCT_FAMILIES controls
-#                         preferred product-family selection
-#                         (default: yes)
 #   EXCLUDE_FUTURE_MODELS
 #                       : space-separated model branches to skip
 #                         (default: cesm_f09_g16 legacy_downscaled_rcp85)
@@ -83,20 +64,15 @@ shopt -s nullglob
 #                         (default: rcp85)
 # ==============================================================================
 
-LAYERS_SOURCE_ROOT="${LAYERS_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_layers_geotiff}"
-PELAGIC_SOURCE_ROOT="${PELAGIC_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_pelagic_geotiff}"
 DEPTHS_SOURCE_ROOT="${DEPTHS_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_depths_geotiff}"
 STAGE_ROOT="${STAGE_ROOT:-/home/SB5/ocean_downscaling_sample_products_geotiff}"
 RESOLUTION="${RESOLUTION:-0p05}"
-PRODUCT_FAMILIES="${PRODUCT_FAMILIES:-layers depths}"
 MEMBER="${MEMBER:-001}"
 PHYSICAL_VARS="${PHYSICAL_VARS:-thetao so uo}"
 EXTENSIONS="${EXTENSIONS:-tif tiff}"
 DRY_RUN="${DRY_RUN:-no}"
 OVERWRITE="${OVERWRITE:-yes}"
 STAGE_MANIFESTS="${STAGE_MANIFESTS:-yes}"
-CLEAN_STAGE_ROOT="${CLEAN_STAGE_ROOT:-no}"
-STAGE_DEPTHS="${STAGE_DEPTHS:-yes}"
 EXCLUDE_FUTURE_MODELS="${EXCLUDE_FUTURE_MODELS:-cesm_f09_g16 legacy_downscaled_rcp85}"
 EXCLUDE_FUTURE_SCENARIOS="${EXCLUDE_FUTURE_SCENARIOS:-rcp85}"
 
@@ -133,21 +109,27 @@ case "${STAGE_MANIFESTS}" in
     ;;
 esac
 
-case "${CLEAN_STAGE_ROOT}" in
-  yes|no) ;;
-  *)
-    echo "ERROR: CLEAN_STAGE_ROOT must be yes or no"
-    exit 1
-    ;;
-esac
-
-case "${STAGE_DEPTHS}" in
-  yes|no) ;;
-  *)
-    echo "ERROR: STAGE_DEPTHS must be yes or no"
-    exit 1
-    ;;
-esac
+if [[ "${PRODUCT_FAMILIES:-depths}" != depths || "${STAGE_DEPTHS:-yes}" != yes ||
+      -n "${LAYERS_SOURCE_ROOT:-}" || -n "${PELAGIC_SOURCE_ROOT:-}" ||
+      "${CLEAN_STAGE_ROOT:-no}" != no ]]; then
+  echo "ERROR: Only individual depths are supported. Stage into a fresh directory without cleanup." >&2
+  exit 1
+fi
+if [[ ! -d "$DEPTHS_SOURCE_ROOT" || "$DEPTHS_SOURCE_ROOT" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+  echo "ERROR: Expected individual-depth GeoTIFFs at $DEPTHS_SOURCE_ROOT" >&2
+  exit 1
+fi
+# Keep archived trees intact, including when an old environment requests cleanup.
+for root in "$STAGE_ROOT"; do
+  for retired in layers pelagic; do
+    for path in "$root/$retired" "$root/manifests/${retired}_geotiff_manifest.csv"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        echo "ERROR: Mixed catalogue at $root. Choose a fresh depths-only tree." >&2
+        exit 1
+      fi
+    done
+  done
+done
 
 SELECTED_REALIZATIONS=""
 
@@ -164,24 +146,6 @@ contains_word() {
 
 read -r -a EXCLUDE_FUTURE_MODEL_LIST <<< "${EXCLUDE_FUTURE_MODELS}"
 read -r -a EXCLUDE_FUTURE_SCENARIO_LIST <<< "${EXCLUDE_FUTURE_SCENARIOS}"
-read -r -a PRODUCT_FAMILY_LIST <<< "${PRODUCT_FAMILIES}"
-
-for product_family in "${PRODUCT_FAMILY_LIST[@]}"; do
-  case "${product_family}" in
-    layers|pelagic|depths) ;;
-    *)
-      echo "ERROR: Unsupported PRODUCT_FAMILIES entry: ${product_family}"
-      echo "Supported product families: layers pelagic depths"
-      exit 1
-      ;;
-  esac
-done
-
-include_product_family() {
-  local product_family="$1"
-  contains_word "${product_family}" "${PRODUCT_FAMILY_LIST[@]}"
-}
-
 keep_future_product() {
   local model="$1"
   local scenario="$2"
@@ -253,6 +217,21 @@ stage_one_file() {
 
   rel_path="${src#${src_root}/}"
   file_name="$(basename "${src}")"
+  case "$file_name" in
+    *_layer_*|*_zone_*) echo "ERROR: Retired vertical product: $src" >&2; exit 1 ;;
+  esac
+
+  # Match the private delivery plan even when the input contains other periods
+  # or was populated by an older full-depth export.
+  case "/$rel_path/" in
+    */monthly/*|*/seasonal/*|*/model_count/*) return 0 ;;
+  esac
+  if [[ "$file_name" =~ _depth_([0-9]+)p([0-9]+)m[.]tiff?$ ]]; then
+    local metres=$((10#${BASH_REMATCH[1]}))
+    if (( metres > 600 )) || { (( metres == 600 )) && [[ "${BASH_REMATCH[2]}" =~ [1-9] ]]; }; then
+      return 0
+    fi
+  fi
 
   IFS='/' read -r -a path_parts <<<"${rel_path}"
   family="${path_parts[0]:-}"
@@ -353,21 +332,18 @@ stage_manifests() {
   fi
 
   python3 - \
-    "${LAYERS_SOURCE_ROOT}" \
-    "${PELAGIC_SOURCE_ROOT}" \
     "${DEPTHS_SOURCE_ROOT}" \
     "${STAGE_ROOT}" \
     "${RESOLUTION}" \
-    "${PRODUCT_FAMILIES}" \
     "${MEMBER}" \
     "${PHYSICAL_VARS}" \
     "${DRY_RUN}" \
-    "${STAGE_DEPTHS}" \
     "${EXCLUDE_FUTURE_MODELS}" \
     "${EXCLUDE_FUTURE_SCENARIOS}" <<'PY'
 import csv
 import math
 import os
+import re
 import sys
 
 try:
@@ -376,29 +352,22 @@ except ImportError:
     rasterio = None
 
 (
-    layers_source_root,
-    pelagic_source_root,
     depths_source_root,
     stage_root,
     resolution,
-    product_families_text,
     _member,
     _physical_vars_text,
     dry_run,
-    stage_depths,
     exclude_future_models_text,
     exclude_future_scenarios_text,
-) = sys.argv[1:13]
+) = sys.argv[1:]
 
 selected_realizations = {}
-product_families = product_families_text.split()
 exclude_future_models = set(exclude_future_models_text.split())
 exclude_future_scenarios = set(exclude_future_scenarios_text.split())
 
-
 def keep_future_product(model, scenario):
     return model not in exclude_future_models and scenario not in exclude_future_scenarios
-
 
 def parse_float(value):
     try:
@@ -408,7 +377,6 @@ def parse_float(value):
     if not math.isfinite(parsed):
         return None
     return parsed
-
 
 def geotiff_metadata(path):
     if rasterio is None or not os.path.isfile(path):
@@ -420,7 +388,6 @@ def geotiff_metadata(path):
     except Exception as exc:
         print(f"[WARN] Could not read GeoTIFF tags for {path}: {exc}", file=sys.stderr)
         return {}, {}
-
 
 def scale_factor_from_metadata(row, tags, band_tags):
     variable = row.get("variable") or tags.get("variable") or band_tags.get("variable")
@@ -450,7 +417,6 @@ def scale_factor_from_metadata(row, tags, band_tags):
             return scale_factor
     return None
 
-
 def encoded_stats_from_metadata(path, band_tags):
     min_encoded = parse_float(band_tags.get("STATISTICS_MINIMUM"))
     max_encoded = parse_float(band_tags.get("STATISTICS_MAXIMUM"))
@@ -467,7 +433,6 @@ def encoded_stats_from_metadata(path, band_tags):
     except Exception as exc:
         print(f"[WARN] Could not compute GeoTIFF stats for {path}: {exc}", file=sys.stderr)
         return None, None
-
 
 def refresh_manifest_metadata(row):
     geotiff_file = row.get("geotiff_file", "")
@@ -502,7 +467,6 @@ def refresh_manifest_metadata(row):
     row["max_encoded"] = f"{max_encoded:g}"
     row["min_real"] = f"{min_encoded / scale_factor:.12g}"
     row["max_real"] = f"{max_encoded / scale_factor:.12g}"
-
 
 def iter_manifest_rows(product_type, source_root):
     if not os.path.isdir(source_root):
@@ -543,7 +507,6 @@ def iter_manifest_rows(product_type, source_root):
                 row["_product_type"] = product_type
                 yield row
 
-
 def staged_info_for_row(row, source_root):
     geotiff_file = row.get("geotiff_file", "")
     if not geotiff_file:
@@ -568,6 +531,13 @@ def staged_info_for_row(row, source_root):
 
     family = parts[0]
     file_name = os.path.basename(abs_file)
+    if set(parts) & {"monthly", "seasonal", "model_count"}:
+        return None
+    depth = re.search(r"_depth_([0-9]+p[0-9]+)m[.]tiff?$", file_name)
+    if depth and float(depth.group(1).replace("p", ".")) > 600:
+        return None
+    if "_layer_" in file_name or "_zone_" in file_name:
+        raise SystemExit(f"Retired vertical product: {file_name}")
     product_type = row["_product_type"]
     info = {
         "family": family,
@@ -646,7 +616,6 @@ def staged_info_for_row(row, source_root):
     info["staged_relative_path"] = staged_rel
     return info
 
-
 def write_manifest(name, rows):
     if not rows:
         print(f"[WARN] No manifest rows staged for: {name}", file=sys.stderr)
@@ -685,51 +654,42 @@ def write_manifest(name, rows):
         writer.writerows(rows)
     print(f"[MANIFEST] {out_path} rows={len(rows)}")
 
-
-all_rows = []
-by_product = {}
-product_roots = [
-    ("layers", layers_source_root),
-    ("pelagic", pelagic_source_root),
-    ("depths", depths_source_root),
-]
-if stage_depths != "yes":
-    product_roots = [(name, root) for name, root in product_roots if name != "depths"]
-product_roots = [(name, root) for name, root in product_roots if name in product_families]
-
-for product_type, source_root in product_roots:
-    rows = []
-    for row in sorted(iter_manifest_rows(product_type, source_root) or [], key=lambda item: item.get("geotiff_file", "")):
-        staged_info = staged_info_for_row(row, source_root)
-        if staged_info is None:
-            continue
-        clean = {key: value for key, value in row.items() if not key.startswith("_")}
-        clean["product_type"] = product_type
-        clean["manifest_file"] = row["_manifest_file"]
-        clean.update(staged_info)
-        clean["staged_file"] = os.path.abspath(os.path.join(stage_root, staged_info["staged_relative_path"]))
-        refresh_manifest_metadata(clean)
-        rows.append(clean)
-
-    by_product[product_type] = rows
-    all_rows.extend(rows)
-
-for product_type in product_families:
-    if product_type == "depths" and stage_depths != "yes":
+product_type = "depths"
+source_root = depths_source_root
+rows = []
+for row in sorted(iter_manifest_rows(product_type, source_root) or [], key=lambda item: item.get("geotiff_file", "")):
+    staged_info = staged_info_for_row(row, source_root)
+    if staged_info is None:
         continue
-    write_manifest(f"{product_type}_geotiff_manifest.csv", by_product.get(product_type, []))
-write_manifest("geotiff_manifest.csv", all_rows)
+    clean = {key: value for key, value in row.items() if not key.startswith("_")}
+    clean["product_type"] = product_type
+    clean["manifest_file"] = row["_manifest_file"]
+    clean.update(staged_info)
+    clean["staged_file"] = os.path.abspath(os.path.join(stage_root, staged_info["staged_relative_path"]))
+    refresh_manifest_metadata(clean)
+    rows.append(clean)
+
+if dry_run != "yes":
+    raster_paths = {
+        os.path.relpath(os.path.join(folder, name), stage_root)
+        for folder, _, files in os.walk(os.path.join(stage_root, "depths"))
+        for name in files if name.endswith((".tif", ".tiff"))
+    }
+    if (not rows or len(rows) != len(raster_paths)
+            or raster_paths != {row["staged_relative_path"] for row in rows}):
+        raise SystemExit("Staged depth rasters and manifest rows disagree. Review the private tree.")
+
+write_manifest("depths_geotiff_manifest.csv", rows)
+write_manifest("geotiff_manifest.csv", rows)
+
 PY
 }
 
 echo "============================================================"
 echo "Staging ocean downscaling sample products"
-echo "LAYERS SOURCE  : ${LAYERS_SOURCE_ROOT}"
-echo "PELAGIC SOURCE : ${PELAGIC_SOURCE_ROOT}"
 echo "DEPTHS SOURCE  : ${DEPTHS_SOURCE_ROOT}"
 echo "STAGE ROOT     : ${STAGE_ROOT}"
 echo "RESOLUTION     : ${RESOLUTION}"
-echo "PRODUCT FAMILY : ${PRODUCT_FAMILIES}"
 echo "FUTURE LAYOUT  : future/<model>/<realization_or_statistic>/<scenario>/<variable>/<window>/<resolution>"
 echo "REALIZATION    : first sorted per non-ensemble model/scenario/variable/window"
 echo "EXCLUDE MODELS : ${EXCLUDE_FUTURE_MODELS}"
@@ -738,42 +698,15 @@ echo "EXTENSIONS     : ${EXTENSIONS}"
 echo "DRY RUN        : ${DRY_RUN}"
 echo "OVERWRITE      : ${OVERWRITE}"
 echo "STAGE MANIFESTS: ${STAGE_MANIFESTS}"
-echo "CLEAN STAGE    : ${CLEAN_STAGE_ROOT}"
-echo "STAGE DEPTHS   : ${STAGE_DEPTHS}"
 echo "============================================================"
 
 if [[ "${DRY_RUN}" == "no" ]]; then
-  if [[ "${CLEAN_STAGE_ROOT}" == "yes" ]]; then
-    echo "[STEP] Cleaning staged product branches under: ${STAGE_ROOT}"
-    rm -rf \
-      "${STAGE_ROOT}/layers" \
-      "${STAGE_ROOT}/pelagic" \
-      "${STAGE_ROOT}/depths" \
-      "${STAGE_ROOT}/manifests"
-  fi
-
-  if include_product_family "layers"; then
-    mkdir -p "${STAGE_ROOT}/layers"
-  fi
-  if include_product_family "pelagic"; then
-    mkdir -p "${STAGE_ROOT}/pelagic"
-  fi
-  if include_product_family "depths" && [[ "${STAGE_DEPTHS}" == "yes" ]]; then
-    mkdir -p "${STAGE_ROOT}/depths"
-  fi
+  mkdir -p "${STAGE_ROOT}/depths"
 fi
 
 COPIED_COUNT=0
 SKIPPED_COUNT=0
-if include_product_family "layers"; then
-  stage_product_type "layers" "${LAYERS_SOURCE_ROOT}"
-fi
-if include_product_family "pelagic"; then
-  stage_product_type "pelagic" "${PELAGIC_SOURCE_ROOT}"
-fi
-if include_product_family "depths" && [[ "${STAGE_DEPTHS}" == "yes" ]]; then
-  stage_product_type "depths" "${DEPTHS_SOURCE_ROOT}"
-fi
+stage_product_type "depths" "${DEPTHS_SOURCE_ROOT}"
 stage_manifests
 
 echo

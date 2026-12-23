@@ -838,8 +838,7 @@ class SafeguardTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0); self.assertEqual((target/'one.nc').read_bytes(), b'partial')
 
     def test_delivery_selection_for_roots_and_subtrees(self):
-        names = ('aggregate_ocean_downscaling_products_by_depth_bins.sh',
-                 'split_ocean_downscaling_products_by_depth.sh',
+        names = ('split_ocean_downscaling_products_by_depth.sh',
                  'export_ocean_downscaling_products_to_parquet.sh',
                  'export_ocean_downscaling_products_to_geotiff.sh',
                  'export_ocean_downscaling_products_bydepth_to_csv.sh')
@@ -848,11 +847,19 @@ class SafeguardTests(unittest.TestCase):
             start = source.index('contains_word() {')
             end = source.index('\n}', source.index('include_relative_path() {')) + 2
             definitions = '\n'.join(line for line in source.splitlines()
-                                    if line.startswith(('FUTURE_MODELS=', 'EXCLUDE_FUTURE_MODELS=',
+                                    if line.startswith(('VARS=', 'read -r -a VAR_LIST',
+                                                        'FUTURE_MODELS=', 'EXCLUDE_FUTURE_MODELS=',
                                                         'read -r -a FUTURE_MODEL_LIST',
                                                         'read -r -a EXCLUDE_FUTURE_MODEL_LIST')))
             # Exercise the production selector without invoking scientific tools.
             shell = definitions + '\n' + source[start:end] + '\ninclude_relative_path "$CASE_PATH"'
+            if name.startswith('split_'):
+                for var in ('o2', 'chl'):
+                    result = subprocess.run(['bash', '-c', shell], env=dict(
+                        self.env, VARS='o2', MODEL_SELECTION_ROOT='/products/future/ensemble',
+                        CASE_PATH=f'model_mean/ssp585/{var}/2090-2100/0p05/file.nc'),
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, var == 'o2', result.stderr)
             cases = [('baseline/thetao/file.nc', True),
                      ('future/New-CMIP6/r1/file.nc', True),
                      ('future/ensemble/model_mean/file.nc', True),
@@ -924,7 +931,12 @@ fi
 """)
         runners = [p for p in (ROOT/'scripts/runners/products').glob('*.sh')
                    if 'EXCLUDE_FUTURE_MODELS-cesm_f09_g16' in p.read_text()]
-        self.assertEqual(len(runners), 10)
+        self.assertEqual({runner.name for runner in runners}, {
+            'run_split_ocean_downscaling_products_by_depth.sh',
+            'run_organize_ocean_downscaling_products.sh',
+            'run_export_ocean_downscaling_products_bydepth_to_csv.sh',
+            'run_export_ocean_downscaling_products_depths_to_parquet.sh',
+        })
         source = self.root/'products'
         (source/'baseline/thetao').mkdir(parents=True)
         (source/'future/New-CMIP6').mkdir(parents=True)
@@ -1309,7 +1321,6 @@ fi
         text = subprocess.check_output(['git', 'show', 'HEAD:'+path], cwd=ROOT, text=True) if original else (ROOT/path).read_text()
         blocks = re.findall(r"<<'PY'\n(.*?)\nPY", text, re.S)
         marker = {
-            'aggregate_ocean_downscaling_products_by_depth_bins.sh': 'infile, out_dir, bin_set',
             'split_ocean_downscaling_products_by_depth.sh': 'infile, out_dir, base, zdim',
             'export_ocean_downscaling_products_bydepth_to_csv.sh': 'infile, outfile, drop_missing_flag',
             'export_ocean_downscaling_products_to_parquet.sh': 'infile, outfile, drop_missing_flag',
@@ -1331,8 +1342,7 @@ fi
         field.to_netcdf(volume)
         surface = self.root/'thetao_depth_0000p000m.nc'
         field.isel(lev=0).to_netcdf(surface)
-        names = ['aggregate_ocean_downscaling_products_by_depth_bins.sh',
-                 'split_ocean_downscaling_products_by_depth.sh',
+        names = ['split_ocean_downscaling_products_by_depth.sh',
                  'export_ocean_downscaling_products_bydepth_to_csv.sh',
                  'export_ocean_downscaling_products_to_parquet.sh',
                  'export_ocean_downscaling_products_to_geotiff.sh']
@@ -1343,9 +1353,7 @@ fi
                 for original in (True, False):
                     dest = self.root/(name + ('_old' if original else '_new'))
                     dest.mkdir()
-                    if 'depth_bins' in name:
-                        args = [volume, dest, 'fine', 'yes', 'yes']; pattern = '*.nc'
-                    elif 'split_' in name:
+                    if 'split_' in name:
                         args = [volume, dest, 'thetao', 'lev', '3', '4', 'all']; pattern = '*.nc'
                     elif 'bydepth_to_csv' in name:
                         args = [surface, dest/'out.csv', 'yes']; pattern = '*.csv'
@@ -1484,8 +1492,7 @@ builtins.__import__ = without_raster_bindings
 
     def test_delivery_concurrent_publication_and_interruption(self):
         import time
-        names = ['aggregate_ocean_downscaling_products_by_depth_bins.sh',
-                 'split_ocean_downscaling_products_by_depth.sh',
+        names = ['split_ocean_downscaling_products_by_depth.sh',
                  'export_ocean_downscaling_products_bydepth_to_csv.sh',
                  'export_ocean_downscaling_products_to_parquet.sh',
                  'export_ocean_downscaling_products_to_geotiff.sh']
@@ -1527,8 +1534,7 @@ with atomic_product(sys.argv[1]) as candidate:
         self.assertFalse(list(self.root.glob('.*.work.*')))
 
     def test_delivery_shell_propagates_writer_failure(self):
-        names = ['aggregate_ocean_downscaling_products_by_depth_bins.sh',
-                 'split_ocean_downscaling_products_by_depth.sh',
+        names = ['split_ocean_downscaling_products_by_depth.sh',
                  'export_ocean_downscaling_products_bydepth_to_csv.sh',
                  'export_ocean_downscaling_products_to_parquet.sh',
                  'export_ocean_downscaling_products_to_geotiff.sh']

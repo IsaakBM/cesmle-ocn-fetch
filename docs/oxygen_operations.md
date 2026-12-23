@@ -181,7 +181,7 @@ sbatch operations/operations.slurm.sh exports stage 8 0p05/model_mean depths \
   "/home/hpc-scratch/$USER/o2-008-mean-depths" --formats tif parquet viewer cog
 ```
 
-Choose one source and family at a time. Confirm the private output location and quota first. Use `bydepth` for all native levels and optional CSV, `depths` for levels through 600 m, or `layers` and `pelagic` for the existing aggregations. The viewer options apply to fine whole-window layers and bounded depths, excluding counts. Avoid interpreting a depth-bin average of counts as an integer number of models. Use native counts with the matching wet mask.
+Choose one source and family at a time. Confirm the private output location and quota first. Use `bydepth` for all native levels and optional CSV or `depths` for levels through 600 m. Viewer exports use only whole-window 0.05° bounded depths, excluding counts. Use native counts with the matching wet mask. Older installed kits retain their original export commands. Use the new depth-only tools for delivery.
 
 The export environment needs pandas, GDAL tools and Python bindings, NCO and PyArrow for Parquet. The private task selects its single source via an exact receipt path. This avoids the older variable filter's path ambiguity. The packaged CSV writer uses 17 significant digits to preserve float values under the existing round-trip test. The COG manifest checks use the selected subset sizes. Raster, COG and tabular values are checked against the staged NetCDFs.
 
@@ -195,11 +195,9 @@ candidates only.
 
 - Use verified NetCDF outputs and publication records to identify missing or
   outdated files. Start with oxygen and preserve unrelated products.
-- Keep individual depths through 600 m and the 14 thickness-weighted layers.
-  Produce NetCDF, GeoTIFF and Parquet for each applicable product. Generate
-  Cloud Optimized GeoTIFFs (COGs) for the Shiny app's existing viewer subset.
-- Deprecate `pelagic` in the active plan, runners and documentation. Retain
-  existing files pending a separate dependency review and cleanup decision.
+- Use the private delivery pilot for individual depths through 600 m and
+  unbinned surface fields. Produce NetCDF, GeoTIFF and Parquet, plus COGs
+  for eligible viewer products. Keep historical aggregates frozen separately.
 - Run with bounded parallelism, verified checkpoints and one progress command.
   Compare exported values, masks, coordinates and period labels against the
   source within each format's precision before replacing files. Merge validated

@@ -32,12 +32,32 @@ SUBMIT_MODE="${SUBMIT_MODE:-subtrees}"
 SPLIT_FUTURE_SCENARIOS="${SPLIT_FUTURE_SCENARIOS:-yes}"
 SPLIT_ENSEMBLE_STATS="${SPLIT_ENSEMBLE_STATS:-yes}"
 WRITE_MANIFESTS="${WRITE_MANIFESTS:-yes}"
-EXPECT_LAYERS_ROWS="${EXPECT_LAYERS_ROWS:-7360}"
-EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-16648}"
-EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-24008}"
+EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-}"
+EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-$EXPECT_DEPTHS_ROWS}"
 CHL_MAX_DEPTH_M="${CHL_MAX_DEPTH_M:-541.089}"
 
 case "${DRY_RUN}" in yes|no) ;; *) echo "ERROR: DRY_RUN must be yes or no"; exit 1 ;; esac
+# Keep archived trees intact, including when an old environment requests cleanup.
+for root in "$SOURCE_ROOT" "$COG_ROOT"; do
+  for retired in layers pelagic; do
+    for path in "$root/$retired" "$root/manifests/${retired}_geotiff_manifest.csv"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        echo "ERROR: Mixed catalogue at $root. Choose a fresh depths-only tree." >&2
+        exit 1
+      fi
+    done
+  done
+done
+if [[ -n "${EXPECT_LAYERS_ROWS:-}" || "$EXPECT_COMBINED_ROWS" != "$EXPECT_DEPTHS_ROWS" ]]; then
+  echo "ERROR: Both viewer manifests must describe the same individual depths." >&2
+  exit 1
+fi
+if [[ "$WRITE_MANIFESTS" == yes || "$VALIDATE" == yes ]] &&
+   [[ ! "$EXPECT_DEPTHS_ROWS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: Set EXPECT_DEPTHS_ROWS from the reviewed individual-depth inventory." >&2
+  exit 1
+fi
+
 case "${OVERWRITE}" in yes|no) ;; *) echo "ERROR: OVERWRITE must be yes or no"; exit 1 ;; esac
 case "${VALIDATE}" in yes|no) ;; *) echo "ERROR: VALIDATE must be yes or no"; exit 1 ;; esac
 case "${WRITE_MANIFESTS}" in yes|no) ;; *) echo "ERROR: WRITE_MANIFESTS must be yes or no"; exit 1 ;; esac
@@ -84,7 +104,7 @@ submit_job() {
     --time="${WALLTIME}" \
     --output="${LOG_DIR}/${job_tag}_%j.out" \
     --error="${LOG_DIR}/${job_tag}_%j.err" \
-    --export=ALL,SOURCE_ROOT="${SOURCE_ROOT}",COG_ROOT="${COG_ROOT}",RELATIVE_PREFIX="${rel_prefix}",OVERWRITE="${OVERWRITE}",DRY_RUN="${DRY_RUN}",CONVERT_FILES="${convert_files}",COMPRESS="${COMPRESS}",BLOCKSIZE="${BLOCKSIZE}",OVERVIEW_RESAMPLING="${OVERVIEW_RESAMPLING}",NPROC="${CPUS_PER_TASK}",WRITE_MANIFESTS="${write_manifests}",VALIDATE="${validate}",VALIDATE_RIO="${VALIDATE_RIO}",EXPECT_LAYERS_ROWS="${EXPECT_LAYERS_ROWS}",EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS}",EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS}",CHL_MAX_DEPTH_M="${CHL_MAX_DEPTH_M}" \
+    --export=ALL,SOURCE_ROOT="${SOURCE_ROOT}",COG_ROOT="${COG_ROOT}",RELATIVE_PREFIX="${rel_prefix}",OVERWRITE="${OVERWRITE}",DRY_RUN="${DRY_RUN}",CONVERT_FILES="${convert_files}",COMPRESS="${COMPRESS}",BLOCKSIZE="${BLOCKSIZE}",OVERVIEW_RESAMPLING="${OVERVIEW_RESAMPLING}",NPROC="${CPUS_PER_TASK}",WRITE_MANIFESTS="${write_manifests}",VALIDATE="${validate}",VALIDATE_RIO="${VALIDATE_RIO}",EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS}",EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS}",CHL_MAX_DEPTH_M="${CHL_MAX_DEPTH_M}" \
     "${TOOL_SCRIPT}"
 }
 
@@ -96,7 +116,7 @@ collect_subtrees() {
   while IFS= read -r root; do
     first_pass+=("${root}")
   done < <(
-    find "${SOURCE_ROOT}/layers" "${SOURCE_ROOT}/depths" \
+    find "${SOURCE_ROOT}/depths" \
       -mindepth 1 \
       -maxdepth 2 \
       -type d \
@@ -107,10 +127,10 @@ collect_subtrees() {
   for root in "${first_pass[@]}"; do
     rel_path="${root#${SOURCE_ROOT}/}"
     case "${rel_path}" in
-      layers/baseline/*|depths/baseline/*)
+      depths/baseline/*)
         expanded+=("${root}")
         ;;
-      layers/future/*|depths/future/*)
+      depths/future/*)
         expanded+=("${root}")
         ;;
     esac
@@ -121,7 +141,7 @@ collect_subtrees() {
     expanded=()
     for root in "${first_pass[@]}"; do
       rel_path="${root#${SOURCE_ROOT}/}"
-      if [[ "${rel_path}" == layers/future/ensemble || "${rel_path}" == depths/future/ensemble ]]; then
+      if [[ "${rel_path}" == depths/future/ensemble ]]; then
         scenario_subtrees=()
         while IFS= read -r subtree; do
           scenario_subtrees+=("${subtree}")
@@ -142,9 +162,9 @@ collect_subtrees() {
     expanded=()
     for root in "${first_pass[@]}"; do
       rel_path="${root#${SOURCE_ROOT}/}"
-      if [[ "${rel_path}" == layers/future/* || "${rel_path}" == depths/future/* ]]; then
+      if [[ "${rel_path}" == depths/future/* ]]; then
         scenario_depth=2
-        if [[ "${rel_path}" == layers/future/ensemble/* || "${rel_path}" == depths/future/ensemble/* ]]; then
+        if [[ "${rel_path}" == depths/future/ensemble/* ]]; then
           scenario_depth=1
         fi
         scenario_subtrees=()
@@ -175,7 +195,7 @@ echo "COMPRESS          : ${COMPRESS}"
 echo "CPUS PER TASK     : ${CPUS_PER_TASK}"
 echo "VALIDATE          : ${VALIDATE}"
 echo "RIO VALIDATE      : ${VALIDATE_RIO}"
-echo "EXPECTED ROWS     : layers=${EXPECT_LAYERS_ROWS} depths=${EXPECT_DEPTHS_ROWS} combined=${EXPECT_COMBINED_ROWS}"
+echo "EXPECTED ROWS     : depths=${EXPECT_DEPTHS_ROWS} combined=${EXPECT_COMBINED_ROWS}"
 echo "EXCLUDE NODES     : ${EXCLUDE_NODES:-<none>}"
 
 if [[ "${SUBMIT_MODE}" == "single" ]]; then
@@ -195,7 +215,7 @@ while IFS= read -r subtree; do
   SUBTREES+=("${subtree}")
 done < <(collect_subtrees)
 if (( ${#SUBTREES[@]} == 0 )); then
-  echo "ERROR: No layers/depths subtrees found under: ${SOURCE_ROOT}"
+  echo "ERROR: No depths subtrees found under: ${SOURCE_ROOT}"
   exit 1
 fi
 

@@ -19,12 +19,11 @@ CPUS_PER_TASK="${CPUS_PER_TASK:-1}"
 MEMORY="${MEMORY:-16G}"
 WALLTIME="${WALLTIME:-04:00:00}"
 
-LAYERS_SOURCE_ROOT="${LAYERS_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_layers_geotiff}"
-PELAGIC_SOURCE_ROOT="${PELAGIC_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_pelagic_geotiff}"
+
 DEPTHS_SOURCE_ROOT="${DEPTHS_SOURCE_ROOT:-/home/SB5/ocean_downscaling_products_depths_geotiff}"
 STAGE_ROOT="${STAGE_ROOT:-/home/SB5/ocean_downscaling_sample_products_geotiff}"
 RESOLUTION="${RESOLUTION:-0p05}"
-PRODUCT_FAMILIES="${PRODUCT_FAMILIES:-layers depths}"
+
 MEMBER="${MEMBER:-001}"
 PHYSICAL_VARS="${PHYSICAL_VARS:-thetao so uo}"
 # Raster products only. Provenance JSON sidecars stay with reproducibility
@@ -33,38 +32,31 @@ EXTENSIONS="${EXTENSIONS:-tif tiff}"
 DRY_RUN="${DRY_RUN:-yes}"
 OVERWRITE="${OVERWRITE:-yes}"
 STAGE_MANIFESTS="${STAGE_MANIFESTS:-yes}"
-CLEAN_STAGE_ROOT="${CLEAN_STAGE_ROOT:-no}"
-STAGE_DEPTHS="${STAGE_DEPTHS:-yes}"
+
 EXCLUDE_FUTURE_MODELS="${EXCLUDE_FUTURE_MODELS:-cesm_f09_g16 legacy_downscaled_rcp85}"
 EXCLUDE_FUTURE_SCENARIOS="${EXCLUDE_FUTURE_SCENARIOS:-rcp85}"
 
-contains_word() {
-  local needle="$1"
-  shift
-  local candidate
-
-  for candidate in "$@"; do
-    [[ "${candidate}" == "${needle}" ]] && return 0
+if [[ "${PRODUCT_FAMILIES:-depths}" != depths || "${STAGE_DEPTHS:-yes}" != yes ||
+      -n "${LAYERS_SOURCE_ROOT:-}" || -n "${PELAGIC_SOURCE_ROOT:-}" ||
+      "${CLEAN_STAGE_ROOT:-no}" != no ]]; then
+  echo "ERROR: Only individual depths are supported. Stage into a fresh directory without cleanup." >&2
+  exit 1
+fi
+if [[ ! -d "$DEPTHS_SOURCE_ROOT" || "$DEPTHS_SOURCE_ROOT" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+  echo "ERROR: Expected individual-depth GeoTIFFs at $DEPTHS_SOURCE_ROOT" >&2
+  exit 1
+fi
+# Keep archived trees intact, including when an old environment requests cleanup.
+for root in "$STAGE_ROOT"; do
+  for retired in layers pelagic; do
+    for path in "$root/$retired" "$root/manifests/${retired}_geotiff_manifest.csv"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        echo "ERROR: Mixed catalogue at $root. Choose a fresh depths-only tree." >&2
+        exit 1
+      fi
+    done
   done
-  return 1
-}
-
-read -r -a PRODUCT_FAMILY_LIST <<< "${PRODUCT_FAMILIES}"
-for product_family in "${PRODUCT_FAMILY_LIST[@]}"; do
-  case "${product_family}" in
-    layers|pelagic|depths) ;;
-    *)
-      echo "ERROR: Unsupported PRODUCT_FAMILIES entry: ${product_family}"
-      echo "Supported product families: layers pelagic depths"
-      exit 1
-      ;;
-  esac
 done
-
-include_product_family() {
-  local product_family="$1"
-  contains_word "${product_family}" "${PRODUCT_FAMILY_LIST[@]}"
-}
 
 mkdir -p "${LOG_DIR}"
 
@@ -73,36 +65,16 @@ if [[ ! -x "${TOOL_SCRIPT}" ]]; then
   exit 1
 fi
 
-if include_product_family "layers" && [[ ! -d "${LAYERS_SOURCE_ROOT}" ]]; then
-  echo "ERROR: LAYERS_SOURCE_ROOT does not exist: ${LAYERS_SOURCE_ROOT}"
-  exit 1
-fi
-
-if include_product_family "pelagic" && [[ ! -d "${PELAGIC_SOURCE_ROOT}" ]]; then
-  echo "ERROR: PELAGIC_SOURCE_ROOT does not exist: ${PELAGIC_SOURCE_ROOT}"
-  exit 1
-fi
-
-if include_product_family "depths" && [[ "${STAGE_DEPTHS}" == "yes" && ! -d "${DEPTHS_SOURCE_ROOT}" ]]; then
-  echo "ERROR: DEPTHS_SOURCE_ROOT does not exist: ${DEPTHS_SOURCE_ROOT}"
-  exit 1
-fi
-
 echo "Submitting Shiny-viewer sample product staging job:"
-echo "LAYERS SOURCE  : ${LAYERS_SOURCE_ROOT}"
-echo "PELAGIC SOURCE : ${PELAGIC_SOURCE_ROOT}"
 echo "DEPTHS SOURCE  : ${DEPTHS_SOURCE_ROOT}"
 echo "STAGE ROOT     : ${STAGE_ROOT}"
 echo "RESOLUTION     : ${RESOLUTION}"
-echo "PRODUCT FAMILY : ${PRODUCT_FAMILIES}"
 echo "FUTURE LAYOUT  : future/<model>/<realization_or_statistic>/<scenario>/<variable>/<window>/<resolution>"
 echo "REALIZATION    : first sorted per non-ensemble model/scenario/variable/window"
 echo "EXCLUDE MODELS : ${EXCLUDE_FUTURE_MODELS}"
 echo "EXCLUDE SCEN.  : ${EXCLUDE_FUTURE_SCENARIOS}"
 echo "DRY RUN        : ${DRY_RUN}"
 echo "STAGE MANIFESTS: ${STAGE_MANIFESTS}"
-echo "CLEAN STAGE    : ${CLEAN_STAGE_ROOT}"
-echo "STAGE DEPTHS   : ${STAGE_DEPTHS}"
 
 jid=$(
   sbatch --parsable \
@@ -115,7 +87,7 @@ jid=$(
     --time="${WALLTIME}" \
     --output="${LOG_DIR}/stage_sample_products_%j.out" \
     --error="${LOG_DIR}/stage_sample_products_%j.err" \
-    --export=ALL,LAYERS_SOURCE_ROOT="${LAYERS_SOURCE_ROOT}",PELAGIC_SOURCE_ROOT="${PELAGIC_SOURCE_ROOT}",DEPTHS_SOURCE_ROOT="${DEPTHS_SOURCE_ROOT}",STAGE_ROOT="${STAGE_ROOT}",RESOLUTION="${RESOLUTION}",PRODUCT_FAMILIES="${PRODUCT_FAMILIES}",MEMBER="${MEMBER}",PHYSICAL_VARS="${PHYSICAL_VARS}",EXTENSIONS="${EXTENSIONS}",DRY_RUN="${DRY_RUN}",OVERWRITE="${OVERWRITE}",STAGE_MANIFESTS="${STAGE_MANIFESTS}",CLEAN_STAGE_ROOT="${CLEAN_STAGE_ROOT}",STAGE_DEPTHS="${STAGE_DEPTHS}",EXCLUDE_FUTURE_MODELS="${EXCLUDE_FUTURE_MODELS}",EXCLUDE_FUTURE_SCENARIOS="${EXCLUDE_FUTURE_SCENARIOS}" \
+    --export=ALL,DEPTHS_SOURCE_ROOT="${DEPTHS_SOURCE_ROOT}",STAGE_ROOT="${STAGE_ROOT}",RESOLUTION="${RESOLUTION}",MEMBER="${MEMBER}",PHYSICAL_VARS="${PHYSICAL_VARS}",EXTENSIONS="${EXTENSIONS}",DRY_RUN="${DRY_RUN}",OVERWRITE="${OVERWRITE}",STAGE_MANIFESTS="${STAGE_MANIFESTS}",EXCLUDE_FUTURE_MODELS="${EXCLUDE_FUTURE_MODELS}",EXCLUDE_FUTURE_SCENARIOS="${EXCLUDE_FUTURE_SCENARIOS}" \
     "${TOOL_SCRIPT}"
 )
 

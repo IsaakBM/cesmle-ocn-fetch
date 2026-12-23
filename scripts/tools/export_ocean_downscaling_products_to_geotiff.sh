@@ -10,7 +10,7 @@
 #  Use at your own risk. Caveat emptor.
 #
 #  Purpose:
-#    - Read curated aggregated 2D NetCDF products from a mirrored product tree
+#    - Read curated individual-depth and surface NetCDF products from a mirrored product tree
 #    - Mirror the same structure into a compressed GeoTIFF tree
 #    - Encode floating-point values as integer-scaled rasters:
 #        stored_value = round(real_value * scale_factor)
@@ -83,8 +83,14 @@ shopt -s nullglob
 #                    including IN_ROOT inside a future/model subtree
 #                    (default: cesm_f09_g16 legacy_downscaled_rcp85; empty clears)
 # ==============================================================================
-IN_ROOT="${IN_ROOT:-/home/SB5/ocean_downscaling_products_layers}"
-OUT_ROOT="${OUT_ROOT:-/home/SB5/ocean_downscaling_products_layers_geotiff}"
+IN_ROOT="${IN_ROOT:-/home/SB5/ocean_downscaling_products_depths}"
+OUT_ROOT="${OUT_ROOT:-/home/SB5/ocean_downscaling_products_depths_geotiff}"
+for root in "$IN_ROOT" "$OUT_ROOT"; do
+  if [[ "$root" =~ /ocean_downscaling_products_(layers|pelagic) ]]; then
+    echo "ERROR: Retired vertical product tree: $root" >&2
+    exit 1
+  fi
+done
 TMP_DIR="${TMP_DIR:-${OUT_ROOT}/tmp_export_geotiff}"
 GEOTIFF_PYTHON="${GEOTIFF_PYTHON:-/home/ibrito/venvs/parquet_export/bin/python}"
 GDAL_TRANSLATE="${GDAL_TRANSLATE:-gdal_translate}"
@@ -545,6 +551,9 @@ scale_factors = parse_scale_factors(scale_factors_text)
 default_scale = float(default_scale_text)
 
 with xr.open_dataset(infile) as ds:
+    if ("_layer_" in os.path.basename(infile) or "_zone_" in os.path.basename(infile)
+            or any(k.startswith("depth_bin_") for k in ds.attrs)):
+        raise SystemExit(f"Retired vertical product: {infile}")
     main_var = choose_main_var(ds)
     da = ds[main_var].squeeze(drop=True)
 

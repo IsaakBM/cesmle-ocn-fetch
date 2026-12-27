@@ -168,7 +168,10 @@ class Guards(Sandbox):
             with r.slot(self.state, 2):
                 with self.assertRaises(RuntimeError), r.slot(self.state, 2):
                     self.fail()
-        with self.assertRaises(ValueError), r.slot(self.state, 3):
+        with r.slot(self.state, 4), r.slot(self.state, 4), r.slot(self.state, 4), r.slot(self.state, 4):
+            with self.assertRaises(RuntimeError), r.slot(self.state, 4):
+                self.fail()
+        with self.assertRaises(ValueError), r.slot(self.state, 5):
             self.fail()
         env = dict(
             SLURM_JOB_ID="1",
@@ -197,6 +200,15 @@ class Guards(Sandbox):
         r.release_scratch(folders[0], scratch, "4", "test")
         r.workspace(folders[2], scratch, "5", "test")
         self.assertEqual(len(list(scratch.iterdir())), 2)
+
+    def test_four_retained_workspaces_and_manual_recovery(self):
+        folders = [cp.private_dir(self.state / f"group-{i:03d}") for i in range(5)]
+        scratch = cp.private_dir(self.base / "scratch")
+        paths = [r.workspace(folders[i], scratch, str(i), "test", 4) for i in range(4)]
+        with self.assertRaisesRegex(ValueError, "Resume retained groups"):
+            r.workspace(folders[4], scratch, "5", "test", 4)
+        self.assertEqual(r.workspace(folders[3], scratch, "6", "test"), paths[3])
+        self.assertEqual(len(list(scratch.iterdir())), 4)
 
     def test_independent_statistics(self):
         a = np.array(
@@ -302,6 +314,7 @@ class EndToEnd(Sandbox):
                 inventory,
                 shapes,
                 apply=apply,
+                workspace_limit=4 if group[2] == "02" else 2,
             )
 
         with (

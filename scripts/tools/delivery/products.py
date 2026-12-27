@@ -102,7 +102,7 @@ def trial_directory():
         c.HERE / "trial",
         c.ROOT.parents[2] / "cache/oxygen-grit-1365755",
         Path.home() / c.KIT_NAME / "operations/trial",
-        Path.home() / ("oxygen-rebuild-" + c.PIN[:12]) / "operations/trial",
+        Path.home() / ("oxygen-rebuild-" + c.REFERENCE_PIN[:12]) / "operations/trial",
     ):
         if folder.is_dir():
             for grid, expected_sha in expected.items():

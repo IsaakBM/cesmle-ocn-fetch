@@ -81,7 +81,7 @@ def pending():
 
 def request(selected, slots):
     """Use the original group indices even for a non-contiguous restart."""
-    require(slots in (1, 2), "Choose one or two slots")
+    require(slots in r.SLOT_LIMITS, "Choose one to four slots")
     require(
         selected and selected == sorted(set(selected)) and set(selected) <= set(GROUPS),
         "Invalid remaining groups",
@@ -125,6 +125,10 @@ def launch(args):
     if not args.submit:
         return
     require(args.apply and args.reviewed, "Production requires --apply --reviewed --submit")
+    require(
+        args.slots <= 2 or args.capacity_reviewed,
+        "Review measured throughput, quota and headroom before using --capacity-reviewed",
+    )
     with manage.launch_lock(), gate() as path:
         previous = cp.load(path) if os.path.lexists(path) else None
         require(not previous or args.resume, "Check the previous array before using --resume")
@@ -150,6 +154,7 @@ def launch(args):
             token=uuid.uuid4().hex,
             groups=selected,
             slots=args.slots,
+            capacity_reviewed=args.slots > 2 and args.capacity_reviewed,
             reference=reference,
             kit=p.sha(c.ROOT / "OPS_SHA256SUMS"),
             worker=c.PIN,
@@ -186,7 +191,8 @@ def authorize(state, i, slots):
         and state["array"] == env["SLURM_ARRAY_JOB_ID"]
         and cp.digest(plan) == env["O2_PLAN_SHA256"]
         and slots == plan["slots"]
-        and slots in (1, 2)
+        and slots in r.SLOT_LIMITS
+        and (slots <= 2 or plan.get("capacity_reviewed") is True)
         and env["SLURM_ARRAY_TASK_COUNT"] == str(len(plan["groups"]))
         and i in GROUPS
         and i in plan["groups"]
@@ -212,14 +218,17 @@ def live_claims(directory, state, current):
 def check_accounting(array):
     """Catch jobs that failed before the Python worker could record a claim."""
     data = p.command("sacct", "-XnP", "-j", array, "-o", "JobID,State,ExitCode")
+    found = False
     for line in data.splitlines():
         task_id, status, code = line.split("|")[:3]
         if task_id.startswith(array + "_"):
+            found = True
             require(
                 status in ("PENDING", "RUNNING", "COMPLETING", "CONFIGURING")
                 or (status == "COMPLETED" and code == "0:0"),
                 f"Review array task {task_id} {status} {code}",
             )
+    require(found, f"No accounting records for array {array}")
 
 
 def task(args):
@@ -246,7 +255,7 @@ def task(args):
                 manage.check_storage(args.slots)
                 if not state["verified"]:
                     # Hash the 38 files once per launch on a compute node before
-                    # admitting either slot. No publication can cross this gate.
+                    # admitting any worker. No publication can cross this gate.
                     manage.audit([REFERENCE, *state["plan"]["recheck"]], full=True)
                     state["verified"] = True
                     cp.save(path, state)
@@ -264,7 +273,14 @@ def task(args):
                     and all(x.name == "pilot.lock" for x in state_dir.iterdir()),
                     f"Group {i} changed after submission",
                 )
-            r.run(argparse.Namespace(index=i, slots=args.slots, apply=True))
+            r.run(
+                argparse.Namespace(
+                    index=i,
+                    slots=args.slots,
+                    apply=True,
+                    capacity_reviewed=state["plan"]["capacity_reviewed"],
+                )
+            )
             digest = published(i)
             manage.audit([i], full=True)
         except BaseException:
@@ -286,7 +302,12 @@ def task(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("launch", "task"))
-    parser.add_argument("--slots", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--slots", type=int, choices=r.SLOT_LIMITS, default=1)
+    parser.add_argument(
+        "--capacity-reviewed",
+        action="store_true",
+        help="Confirm measured two-slot I/O and resources for the higher slot count",
+    )
     for name in ("apply", "reviewed", "submit", "resume"):
         parser.add_argument("--" + name, action="store_true")
     args = parser.parse_args()

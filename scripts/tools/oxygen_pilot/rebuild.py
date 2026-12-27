@@ -29,6 +29,7 @@
 
 import argparse
 from contextlib import contextmanager, ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ import phase5_checkpoint as cp
 from phase5_checkpoint import require
 import rebuild_products as products
 import rebuild_publish as publish
+import rebuild_recovery as recovery
 
 
 # ==============================================================================
@@ -53,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 # ==============================================================================
 # Sequential model processing and validation on both grids
 # ==============================================================================
-def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
+def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context, restart):
     """Run each member once, then validate the complete ensemble on each grid."""
     paths = products.targets(sb5, group)
     files = {}
@@ -66,7 +68,8 @@ def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
         raw = {}
         print("[START] Member", case, flush=True)
         metrics[model] = p.run_variant(
-            work, logs / model, bundle / "candidate", case, inputs, shapes, hashes, verified=raw
+            work, logs / model, bundle / "candidate", case, inputs, shapes, hashes,
+            verified=raw, stage_factory=restart.stages,
         )
         products.check_delta(inputs, raw["native"][0])
         rendered = products.projections(
@@ -74,10 +77,11 @@ def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
             inputs,
             work,
             paths,
-            [context, model, {k: s for k, (_, s) in raw.items()}],
+            [context, model, {k: restart.dependency(*entry) for k, entry in raw.items()}],
             group,
             shapes,
             guard,
+            stage_factory=restart.stages,
         )
         for key in ("native", "quarter"):
             files[model + "/" + key] = raw[key]
@@ -89,7 +93,7 @@ def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
     coverage = {}
     for res in products.GRIDS:
         members = {m: files[m + "/" + res][0] for m in products.MODELS}
-        stamps = {m: files[m + "/" + res][1] for m in products.MODELS}
+        stamps = {m: restart.dependency(*files[m + "/" + res]) for m in products.MODELS}
 
         def validate(path, key):
             with nc.Dataset(path) as ds:
@@ -115,7 +119,7 @@ def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
             return result
 
         keys = (*products.STATS, "wet")
-        stages = cp.Stages(cp.private_dir(root / res), [context, res, stamps], validate, guard)
+        stages = restart.stages(cp.private_dir(root / res), [context, res, stamps], validate, guard)
         metrics[res] = stages.step("ensemble", keys, produce)
         files.update({res + "/" + k: v for k, v in stages.files.items()})
         if stages.reused:
@@ -135,8 +139,12 @@ def compute(group, bundle, root, logs, sb5, hashes, shapes, guard, context):
 PILOT = Path.home() / "oxygen-phase5-d36df05.kyU6TXde"
 PILOT_JOB = "1366751"
 PILOT_PIN = "1c49ab94b8d8c4d85521c99aff2f24d275b08e2c49177c6e8c818ed5bd926b6b"
+SLOT_LIMITS = (1, 2, 3, 4)
 EXCLUDED = {"hpc-09", "hpc-11", "hpc-17"}
-FILES = ("rebuild.py", "rebuild_products.py", "rebuild_publish.py", "rebuild.slurm.sh")
+FILES = (
+    "rebuild.py", "rebuild_products.py", "rebuild_publish.py", "rebuild.slurm.sh",
+    "rebuild_recovery.py", recovery.ARCHIVE,
+)
 
 
 # ==============================================================================
@@ -160,13 +168,8 @@ def package(folder):
 
 def verify_pilot(folder, job, pin, files, accounting):
     """Match Slurm accounting and all six comparisons to the pinned preflight."""
-    require(
-        any(
-            line.strip().split("|")[:3] == [job, "COMPLETED", "0:0"]
-            for line in accounting.splitlines()
-        ),
-        "Phase 5 Slurm success unverified",
-    )
+    if accounting:
+        require(accounting.splitlines() == [f"{job}|COMPLETED|0:0"], "Phase 5 Slurm success unverified")
     manifest = folder / "preflight.json"
     report = folder / ("run-" + job)
     require(
@@ -174,7 +177,9 @@ def verify_pilot(folder, job, pin, files, accounting):
         "Phase 5 preflight or completion marker mismatch",
     )
     saved = json.loads(manifest.read_text())
-    summary = json.loads((report / "summary.json").read_text())
+    summary_path = report / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    receipts = []
     require(
         summary["job"] == job
         and summary["node"] == p.NODE
@@ -194,6 +199,7 @@ def verify_pilot(folder, job, pin, files, accounting):
     for i, row in enumerate(summary["comparisons"]):
         case = f"case-{i}"
         receipt = cp.load(folder / "checkpoints" / case / "passed.json")
+        receipts.append(receipt)
         require(
             row == json.loads((report / case / "result.json").read_text())
             and row == dict(receipt["row"], original_job=receipt["job"])
@@ -203,6 +209,8 @@ def verify_pilot(folder, job, pin, files, accounting):
             and row["runs"]["reference"]["diagnostics"] == row["runs"]["candidate"]["diagnostics"],
             f"Phase 5 comparison {i} incomplete",
         )
+    require(summary == json.loads(summary_path.read_text()), "Phase 5 summary changed")
+    return recovery.check_accounting(job, pin, accounting, summary_path, receipts)
 
 
 # ==============================================================================
@@ -211,7 +219,7 @@ def verify_pilot(folder, job, pin, files, accounting):
 @contextmanager
 def slot(locks, limit):
     """Hold one shared slot for the lifetime of this group."""
-    require(limit in (1, 2), "Only one or two groups may run at once")
+    require(limit in SLOT_LIMITS, "Choose one to four slots")
     with ExitStack() as stack:
         for index in range(limit):
             try:
@@ -251,18 +259,20 @@ def check_layout(paths, group):
             require(all(f == path for f in matches), f"Competing filename in {path.parent}")
 
 
-def workspace(state, scratch, job, context):
-    # Across failed arrays and validation runs, retain at most two groups on BeeGFS.
-    # Never evict another workspace to make room.
+def workspace(state, scratch, job, context, limit=2):
     """Resume the group's own workspace or allocate one within the shared limit."""
-    with cp.exclusive(state.parent):
+    require(limit in SLOT_LIMITS, "Invalid workspace limit")
+    # Wait only for another worker to finish registering its pointer.
+    # Use the original lock so earlier kits see the same critical section.
+    with (state.parent / "pilot.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         occupied = [
             folder
             for folder in state.parent.iterdir()
             if folder.name.startswith("group-") and (folder / "workspace.json").exists()
         ]
         require(
-            state in occupied or len(occupied) < 2,
+            state in occupied or len(occupied) < limit,
             "Resume retained groups first: " + ", ".join(f.name for f in occupied),
         )
         return cp.workspace(state, scratch, job, context)
@@ -272,12 +282,22 @@ def workspace(state, scratch, job, context):
 # Group checkpoints, validation and optional publication
 # ==============================================================================
 def run_group(
-    index, bundle, sb5, scratch, state, job, identity, inventory, shapes, apply=False, reserve=0
+    index, bundle, sb5, scratch, state, job, identity, inventory, shapes,
+    apply=False, reserve=0, workspace_limit=2,
 ):
     """State is private to one period. The caller holds a shared-filesystem group lock."""
     group = products.GROUPS[index]
     paths = products.targets(sb5, group)
     context = cp.digest([identity, index, group, shapes, str(sb5)])
+    original = recovery.original_group(state, index, group, context, shapes, sb5)
+    restart = recovery.Recovery(original)
+    if original:
+        context = original[0]["context"]
+        require(apply, "Use the existing group 8 validation. Do not replace it.")
+
+    def matching_inventory(current):
+        return recovery.prior_inventory(current) if original else current
+
     intent = state / "intent.json"
     journal = state / "publishing.json"
     # Resolve a prior switch before comparing destinations with the original inventory.
@@ -288,7 +308,7 @@ def run_group(
             check_layout(paths, group)
             saved = cp.load(intent)
             require(
-                saved["context"] == context and saved["inputs"] == inventory(),
+                saved["context"] == context and saved["inputs"] == matching_inventory(inventory()),
                 "Published inputs or code changed",
             )
             release_scratch(state, scratch, job, context)
@@ -298,9 +318,9 @@ def run_group(
     inputs = inventory()
     if intent.exists():
         saved = cp.load(intent)
-        require(saved["context"] == context and saved["inputs"] == inputs, "Inputs or code changed")
-        before = saved["before"]
-        require(publish.snapshot(paths) == before, "Destination changed since group started")
+        require(saved["context"] == context and saved["inputs"] == matching_inventory(inputs), "Inputs or code changed")
+        before = publish.snapshot(paths)
+        require(publish.same_snapshot(before, saved["before"]), "Destination changed since group started")
     else:
         before = publish.snapshot(paths)
         cp.save(intent, dict(context=context, inputs=inputs, before=before))
@@ -320,9 +340,13 @@ def run_group(
         check_layout(paths, group)
 
     guard()
-    private = workspace(state, scratch, job, context)
+    if original:
+        require((state / "workspace.json").is_file(), "Original scratch pointer missing")
+    private = workspace(state, scratch, job, context, workspace_limit)
     attempt = Path(tempfile.mkdtemp(prefix="attempt-" + job + "-", dir=state))
-    files, report = compute(group, bundle, private, attempt, sb5, hashes, shapes, guard, context)
+    files, report = compute(
+        group, bundle, private, attempt, sb5, hashes, shapes, guard, context, restart
+    )
     final_checks()
     expected = {k: stamp[1] for k, (_, stamp) in files.items()}
     report.update(
@@ -334,25 +358,40 @@ def run_group(
             str(paths[k]) for k in paths if k.endswith(("/0p05", "/0p25", *products.STATS))
         ],
     )
-    cp.save(state / "validated.json", report)
+    if original:
+        previous = original[1]
+        require(
+            previous["outputs"] == expected and previous["coverage"] == report["coverage"],
+            "Recovered products differ from the original validation",
+        )
+        report["validated_job"] = previous["job"]
+        report["validated_code"] = previous["code"]
+    else:
+        cp.save(state / "validated.json", report)
     if not apply:
         print("[INFO ] VALIDATED ONLY. Retained private checkpoints for promotion.", group)
         return
-    # Count both the downscaled files and the separate curated copies.
-    require(
-        shutil.disk_usage(sb5).free > sum(s[0][2] for _, s in files.values()) + reserve,
-        "Insufficient destination storage for verified staging",
-    )
-    publish.publish(
-        paths,
-        {k: v[0] for k, v in files.items()},
-        expected,
-        before,
-        state,
-        context,
-        final_checks,
-        report,
-    )
+    # Larger arrays share the destination during staging. Check free space
+    # inside the lock so simultaneous copies cannot spend the same headroom.
+    with ExitStack() as stack:
+        if workspace_limit > 2:
+            lock = stack.enter_context((state.parent / "staging.lock").open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        # Count both the downscaled files and the separate curated copies.
+        require(
+            shutil.disk_usage(sb5).free > sum(s[0][2] for _, s in files.values()) + reserve,
+            "Insufficient destination storage for verified staging",
+        )
+        publish.publish(
+            paths,
+            {k: v[0] for k, v in files.items()},
+            expected,
+            before,
+            state,
+            context,
+            final_checks,
+            report,
+        )
     release_scratch(state, scratch, job, context)
     print("[WRITE] PUBLISHED and verified", group, "Downstream exports pending")
 
@@ -360,6 +399,16 @@ def run_group(
 # ==============================================================================
 # Slurm allocation and cluster preflight
 # ==============================================================================
+def check_sb5_mount(path):
+    """Trigger the automount before checking the filesystem serving this directory."""
+    p.command("stat", "-L", str(path))
+    types = p.command("findmnt", "-n", "-T", str(path), "-o", "FSTYPE").splitlines()
+    # GRIT may report the automounter followed by the mounted NFS volume.
+    if types[:1] == ["autofs"]:
+        types = types[1:]
+    require(types in (["nfs"], ["nfs4"]), f"Expected SB5 NFS mount at {path}")
+
+
 def allocation(env, index, host, folder):
     """Check the scheduled task and its resources before opening any inputs."""
     require(
@@ -391,15 +440,21 @@ def run(args):
     files = code(HERE)
     identity = cp.digest(files)
     require(os.environ.get("O2_BUNDLE_SHA256") == identity, "Missing or changed bundle digest")
-    require(args.slots in (1, 2), "Invalid concurrency")
+    require(args.slots in SLOT_LIMITS, "Invalid concurrency")
+    if args.slots > 2:
+        require(
+            args.apply and getattr(args, "capacity_reviewed", False) and args.index != 8,
+            "Higher concurrency requires the reviewed remaining array",
+        )
     require(
         args.apply or int(os.environ["SLURM_ARRAY_TASK_COUNT"]) <= args.slots,
         "Limit validation-only arrays to the number of slots to bound retained scratch",
     )
     job = os.environ["SLURM_JOB_ID"]
-    accounting = p.command("sacct", "-nPX", "-j", PILOT_JOB, "-o", "JobID,State,ExitCode")
+    accounting = recovery.accounting(PILOT_JOB)
     verify_pilot(PILOT, PILOT_JOB, PILOT_PIN, files, accounting)
     scratch = p.scratch_root()
+    check_sb5_mount(p.SB5 / "downscaled")
     require(
         p.SB5.resolve(strict=True) == p.SB5
         and (p.SB5 / "downscaled").is_dir()
@@ -407,6 +462,7 @@ def run(args):
         "Check SB5 mounts",
     )
     require(all(shutil.which(n) for n in ("bash", "cdo", "rsync")), "Missing worker dependencies")
+    p.command("cdo", "-V")
     common = cp.private_dir(Path.home() / ".oxygen-rebuild")
     state = cp.private_dir(common / f"group-{args.index:03d}")
     cases = [(m, *products.GROUPS[args.index]) for m in products.MODELS]
@@ -430,6 +486,7 @@ def run(args):
                 products.SHAPES,
                 apply=args.apply,
                 reserve=32 * p.GIB,
+                workspace_limit=max(2, args.slots),
             )
         finally:
             os.close(mount)

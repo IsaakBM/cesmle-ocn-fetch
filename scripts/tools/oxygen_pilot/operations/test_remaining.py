@@ -41,7 +41,7 @@ class Campaign(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.record = self.state / "remaining/current.json"
         self.args = argparse.Namespace(
-            apply=True, reviewed=True, submit=True, slots=2, resume=False
+            apply=True, reviewed=True, submit=True, slots=2, resume=False, capacity_reviewed=False
         )
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.dict(os.environ))
@@ -143,12 +143,78 @@ class Campaign(unittest.TestCase):
         )
         self.assertIn("--array=1,3-4%1", run.request([1, 3, 4], 1))
         self.assertIn("--array=152%1", run.request([152], 1))
-        for groups, slots in (([0], 3), ([8], 1), ([], 2), ([153], 1), ([1, 1], 1)):
+        for groups, slots in (([0], 5), ([8], 1), ([], 2), ([153], 1), ([1, 1], 1)):
             with self.assertRaises(ValueError):
                 run.request(groups, slots)
         with self.assertRaises(ValueError):
             run.launch(self.args)
         self.submit.assert_called_once()
+
+    def test_original_reference_only_after_publication(self):
+        for i in (8, 1):
+            if i != 8:
+                self.publish(i)
+            path = c.folder(i) / "published.json"
+            saved = c.cp.load(path)
+            saved["report"]["code"] = c.REFERENCE_PIN
+            c.cp.save(path, saved)
+            if i == 8:
+                run.launch(self.args)
+                self.task(0)
+                self.worker.assert_called_once()
+                c.cp.save(c.folder(i) / "validated.json", saved["report"])
+                with self.assertRaises(ValueError):
+                    c.receipt(i, False)
+            else:
+                with self.assertRaisesRegex(ValueError, "Wrong group or bundle"):
+                    run.published(i)
+
+    def test_reviewed_four_slot_array(self):
+        for slots in (3, 4):
+            self.args.slots = slots
+            self.assertIn(f"--array=0-7,9-152%{slots}", run.request(list(run.GROUPS), slots))
+            with self.assertRaisesRegex(ValueError, "capacity-reviewed"):
+                run.launch(self.args)
+        self.submit.assert_not_called()
+        self.args.capacity_reviewed = True
+        run.launch(self.args)
+        self.submit.assert_called_once()
+        self.assertIn("--array=0-7,9-152%4", self.submit.call_args.args[0])
+        self.health.assert_called_once_with(4)
+
+        def overlap(args):
+            self.assertTrue(args.capacity_reviewed)
+            if args.index < 3:
+                self.task(args.index + 1)
+            else:
+                with self.assertRaisesRegex(ValueError, "Too many active"):
+                    self.task(4)
+            self.publish(args.index)
+
+        self.worker.side_effect = overlap
+        self.task(0)
+        state = c.cp.load(self.record)
+        self.assertEqual(set(state["finished"]), {"0", "1", "2", "3"})
+        self.assertEqual(state["halted"]["index"], 4)
+        self.assertEqual(self.worker.call_count, 4)
+        self.assertEqual([call.args for call in self.storage.call_args_list], [(4,)] * 4)
+
+    def test_recovery_of_four_retained_groups(self):
+        for i in range(4):
+            c.folder(i).mkdir()
+            (c.folder(i) / "workspace.json").touch()
+        manage.preflight([2], 1)
+        with self.assertRaisesRegex(ValueError, "Resume retained"):
+            manage.preflight([5], 1)
+        with self.assertRaisesRegex(ValueError, "Resume retained"):
+            manage.preflight([2, 3], 2)
+
+    def test_missing_accounting_blocks_admission(self):
+        run.launch(self.args)
+        self.accounting = ""
+        with self.assertRaisesRegex(ValueError, "No accounting records"):
+            self.task(0)
+        self.worker.assert_not_called()
 
     def test_validation_alone_cannot_launch(self):
         (c.folder(8) / "published.json").rename(c.folder(8) / "validated.json")

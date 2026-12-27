@@ -62,14 +62,14 @@ def health(slots):
         "Use the private home bundle",
     )
     require(__debug__ and cp.digest(r.code(ROOT)) == PIN, "Wrong bundle")
-    require(
-        all(shutil.which(x) for x in ("squeue", "sbatch", "bash", "cdo", "rsync", "sha256sum")),
-        "Missing tools",
-    )
+    tools = ("squeue", "sacct", "sbatch", "bash", "cdo", "rsync", "sha256sum", "findmnt")
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    require(not missing, "Missing tools on this node: " + ", ".join(missing))
+    p.command("cdo", "-V")
     p.command("sha256sum", "--quiet", "-c", "OPS_SHA256SUMS")
-    accounting = p.command("sacct", "-nPX", "-j", r.PILOT_JOB, "-o", "JobID,State,ExitCode")
+    accounting = r.recovery.accounting(r.PILOT_JOB)
     r.verify_pilot(r.PILOT, r.PILOT_JOB, r.PILOT_PIN, r.code(ROOT), accounting)
-    print("[INFO ] Pilot verified on", p.NODE)
+    print("[INFO ] Pilot records verified. Checking host", p.command("hostname", "-f"))
     print(p.command("sinfo", "-N", "-p", "grit_nodes", "-o", "%N %T %C %m %e"))
     queue = p.command("squeue", "-rh", "-u", p.command("id", "-un"), "-o", "%i|%j|%T|%N")
     print("[INFO ] Active allocations", queue or "none")
@@ -80,19 +80,17 @@ def health(slots):
 
 def check_storage(slots):
     """Verify both mounts and available capacity on the executing node."""
+    require(slots in r.SLOT_LIMITS, "Invalid storage budget")
     scratch = p.SCRATCH / p.command("id", "-un")
     for mount in (p.SB5, scratch):
         print(p.command("df", "-hT", str(mount)))
-    require(
-        "nfs" in p.command("findmnt", "-n", "-T", str(p.SB5), "-o", "FSTYPE"), "Check SB5 mount"
-    )
     for d in (
         "ocean_downscaling_products/future",
         "ipcc_esgf/monthly_1deg",
         "downscaled",
         "reanalysis",
     ):
-        p.command("stat", "-L", str(p.SB5 / d))
+        r.check_sb5_mount(p.SB5 / d)
     require(
         shutil.disk_usage(p.scratch_root()).free >= slots * 224 * p.GIB,
         "Insufficient BeeGFS headroom",
@@ -171,8 +169,15 @@ def preflight(chosen, slots, apply=True):
     elif apply and not (folder(8) / "publishing.json").exists():
         check_coverage(receipt(8, False), HERE / "trial")
     retained = {int(x.parent.name.split("-")[-1]) for x in STATE.glob("group-*/workspace.json")}
+    # A stopped four-slot array may leave four workspaces. Recover each
+    # individually without increasing the number of retained workspaces.
+    recovering = apply and slots == 1 and len(chosen) == 1 and chosen[0] in retained
     require(
-        len(retained - set(chosen)) + slots <= 2 and not (len(chosen) > slots and retained),
+        recovering
+        or (
+            len(retained - set(chosen)) + slots <= max(2, slots)
+            and not (len(chosen) > slots and retained)
+        ),
         "Resume retained groups separately first",
     )
     for i in chosen:
@@ -295,7 +300,8 @@ def main():
     for name in ("check", "progress", "submit", "verify"):
         parser = sub.add_parser(name, allow_abbrev=False)
         if name != "verify":
-            parser.add_argument("--slots", type=int, choices=(1, 2), default=1)
+            choices = (1, 2) if name == "submit" else r.SLOT_LIMITS
+            parser.add_argument("--slots", type=int, choices=choices, default=1)
         if name in ("submit", "verify"):
             parser.add_argument("groups", help="Plan indices, e.g. 8 or 0-3,6")
         if name == "submit":

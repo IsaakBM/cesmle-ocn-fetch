@@ -23,15 +23,31 @@ bash 02_prepare_production.sh --transfer
 Back on **GRIT**, use the Python environment with netCDF4, NumPy, SciPy, xarray, Bash 5, rsync and CDO. Keep the completed Phase 5 directory intact. Inspect Slurm node state, CPUs and memory in the check output. Each rebuild task requests 512 GiB and two CPUs. Verify quota, permission to create hard links beside destination files, shared locks, rename semantics and group access before permitting replacement. No automated check reserves storage.
 
 ```bash
-cd ~/oxygen-rebuild-9a7f8d093eaf-remaining-v1
+cd ~/oxygen-rebuild-694c170534a9-recovery-v3
+bash operations/check_node.sh
 bash 01_check_grit.sh
-bash 03_submit_validation.sh
+bash 06_validate_production.sh 8
+bash 04_submit_rebuild.sh 8 --apply
 ```
 
-The last command prints a preview. The preflight checks the pinned rebuild bundle, matching candidate workers and the required Phase 5 results, accounting for 1366751, storage paths and available capacity. It cannot establish the cause of the earlier timeouts. Preserve the original preflight, summary and checkpoints. Open [the rebuild procedure](oxygen_rebuild.md) for the full recovery contract.
+These commands are read-only. The first diagnostic checks the assigned node,
+including the actual mounts, dependencies and retained workspace identity.
+It cannot establish health on a different host or reserve capacity. The
+preflight checks the pilot evidence and storage. The validation command reads
+the saved report and compares support by depth. The last line previews the
+promotion. Only the worker on the selected compute node rechecks every file.
 
-## 2. Validate the reference case and save the old comparison
+Keep the original kit `~/oxygen-rebuild-9a7f8d093eaf`, Phase 5 records and
+`~/.oxygen-rebuild` intact. Install this kit alongside the original. Group 8
+already has validation job 1368228 and capture job 1371608. Review the saved
+comparison before approving replacement. Skip the submission and capture in
+section 2 for this recovery. If checks fail, preserve the evidence and stop.
+See [recovery requirements](oxygen_rebuild.md).
 
+## 2. Validate and capture only for a fresh run
+
+For a new installation with no saved group 8, skip the receipt check and
+promotion preview above. Preview validation with `bash 03_submit_validation.sh`.
 After reviewing resources, submit index 8 only. This is the SSP5-8.5 whole window for 2090–2100. It validates all five members and both grids while retaining private results on BeeGFS. No live products change.
 
 ```bash
@@ -78,11 +94,10 @@ bash 06_validate_production.sh 8 --rehash
 ### One submission for the remaining 152 groups
 
 Use this route after capturing and reviewing the comparison, promoting group 8
-separately and verifying its production files. The earlier installation at
-`~/oxygen-rebuild-9a7f8d093eaf` can finish those steps. Install the new kit
-alongside it using section 1. Both versions use the same scientific worker
-digest and shared receipts under `~/.oxygen-rebuild`. Keep the original kit
-and logs. Use only one launcher at a time.
+separately and verifying its production files. Keep using the same recovery kit.
+All launchers share state under `~/.oxygen-rebuild`. The array requires
+the publication receipt and checks the production files for group 8.
+Use only one launcher at a time.
 
 From the new kit on GRIT, preview the plan and inspect capacity for the
 intended concurrency. One slot is the default. Two slots require enough
@@ -90,12 +105,12 @@ memory, CPU, storage, quota and I/O capacity for two simultaneous groups.
 Keep other oxygen writers and affected readers paused during replacement.
 
 ```bash
-cd ~/oxygen-rebuild-9a7f8d093eaf-remaining-v1
+cd ~/oxygen-rebuild-694c170534a9-recovery-v3
 bash 01_check_grit.sh --slots 2
 bash 07_submit_remaining.sh --slots 2
 ```
 
-The initial preview selects `0-7,9-152%2`. Slurm chooses the execution order.
+The initial preview selects `0-7,9-152%2` if only group 8 is published. Slurm chooses the execution order.
 The launch excludes group 8 permanently, skips verified publications and
 refuses unresolved journals or retained workspaces. A validation-only receipt
 cannot authorize a production launch. The operator confirms the visual review,
@@ -124,6 +139,36 @@ retained scratch and the recorded slot count. Review the individual
 A stopped array can still have tasks in Slurm. Already admitted workers can
 finish safely. Later tasks refuse to start processing. The launcher never
 cancels jobs, submits child jobs or retries a lost submission response.
+
+### Optional higher concurrency
+
+Keep to one or two slots until a two-group production trial has been measured.
+For example, after publishing group 8, preview `bash 04_submit_rebuild.sh 0-1 --slots 2 --apply`
+in the new kit. Review the preview and resources before adding `--reviewed --submit`.
+Check both publications with `bash 06_validate_production.sh 0-1 --rehash` on an
+appropriate allocation. Compare elapsed times, aggregate groups per hour,
+peak memory, scratch use, SB5 write times and I/O errors with the single-group
+trial. If shared storage slows down, keep the lower limit.
+
+| Slots | CPUs | Requested memory across tasks | Minimum free BeeGFS | SB5 preflight free space |
+|---|---:|---:|---:|---:|
+| 2 | 4 | 1 TiB | 448 GiB | >64 GiB |
+| 3 | 6 | 1.5 TiB | 672 GiB | >96 GiB |
+| 4 | 8 | 2 TiB | 896 GiB | >128 GiB |
+
+These are minimum checks. Confirm usable quota and space for the actual
+staged products. For three or four slots, the worker locks SB5 staging and
+replacement across this array and checks space for the full group plus 32 GiB
+inside the lock. Computation and verification can still run in parallel.
+Confirm working shared locks, accounting, capacity on eligible nodes and
+throughput before using a larger array. The default remains one slot.
+
+Preview four slots with `bash 01_check_grit.sh --slots 4` and
+`bash 07_submit_remaining.sh --slots 4`. For an approved larger launch, add
+`--capacity-reviewed` alongside `--apply --reviewed --submit`. This records the
+operator's review in the hashed plan. The manual launcher still allows only
+one or two slots. Do not start a second array to increase concurrency.
+Recover interrupted groups individually with the kit that created them.
 
 ### Recovery and smaller manual batches
 

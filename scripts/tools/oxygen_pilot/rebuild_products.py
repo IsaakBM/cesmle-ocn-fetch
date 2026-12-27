@@ -132,7 +132,7 @@ def axes(ds, base, stride):
 # ==============================================================================
 # Member copies and permanent source paths
 # ==============================================================================
-def projections(model, inputs, root, paths, context, group, shapes, guard):
+def projections(model, inputs, root, paths, context, group, shapes, guard, stage_factory=cp.Stages):
     """Keep the pilot checkpoints immutable. Restore permanent provenance in private copies."""
     quarter = p.one(root / "quarter")
     target = paths[model + "/quarter"]
@@ -176,7 +176,7 @@ def projections(model, inputs, root, paths, context, group, shapes, guard):
                 ds.downscaling_anomaly_file = str(target)
         return {}
 
-    stage = cp.Stages(cp.private_dir(root / "release"), context, validate, guard)
+    stage = stage_factory(cp.private_dir(root / "release"), context, validate, guard)
     stage.step("provenance", ("fine", "coarse"), produce)
     return stage.files
 

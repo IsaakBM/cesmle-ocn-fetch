@@ -21,6 +21,7 @@
 """No scheduler, SSH, downloads or production files."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from contextlib import redirect_stdout
 import io
 import json
@@ -92,6 +93,45 @@ class Controls(Sandbox):
                 self.assertRaises(TimeoutError),
             ):
                 manage.main()
+
+    def test_sb5_automount_requires_one_active_nfs_volume(self):
+        path = c.p.SB5 / "downscaled"
+        for result in ("nfs", "nfs4", "autofs\nnfs", "autofs\nnfs4"):
+            with self.subTest(result=result), patch.object(c.p, "command", side_effect=["", result]):
+                c.r.check_sb5_mount(path)
+        for result in ("", "autofs", "ext4", "autofs\next4", "nfs4\next4", "notnfs", "nfs\nnfs4"):
+            with self.subTest(result=result), patch.object(c.p, "command", side_effect=["", result]):
+                with self.assertRaisesRegex(ValueError, "SB5 NFS"):
+                    c.r.check_sb5_mount(path)
+        with patch.object(c.p, "command", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                c.r.check_sb5_mount(path)
+
+    def test_storage_scales_with_slots(self):
+        scratch = self.root / "scratch"
+        free = {scratch: 896 * c.p.GIB, c.p.SB5: 129 * c.p.GIB}
+
+        def command(program, *args):
+            return "nfs4" if program == "findmnt" else "test"
+
+        def usage(path):
+            return SimpleNamespace(free=free[path])
+
+        with (
+            patch.object(c.p, "command", side_effect=command),
+            patch.object(c.p, "scratch_root", return_value=scratch),
+            patch.object(shutil, "disk_usage", side_effect=usage),
+            redirect_stdout(io.StringIO()),
+        ):
+            manage.check_storage(4)
+            free[scratch] -= 1
+            with self.assertRaisesRegex(ValueError, "BeeGFS"):
+                manage.check_storage(4)
+            manage.check_storage(3)
+            free[scratch] += 1
+            free[c.p.SB5] = 128 * c.p.GIB
+            with self.assertRaisesRegex(ValueError, "SB5 free"):
+                manage.check_storage(4)
 
     def test_trial_histogram(self):
         data = {

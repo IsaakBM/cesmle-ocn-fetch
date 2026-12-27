@@ -297,7 +297,8 @@ def one(folder):
     return path
 
 
-def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None, verified=None):
+def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None, verified=None,
+                stage_factory=cp.Stages):
     _, _, window, token = case
     cp.private_dir(root)
     cp.private_dir(logs)
@@ -326,7 +327,7 @@ def run_variant(root, logs, scripts, case, paths, shapes, source_hashes=None, ve
         for path in paths.values():
             require(cp.signature(path) == inputs_at_start[str(path)][0], f"Input changed: {path}")
 
-    stages = cp.Stages(root, context, validate, unchanged)
+    stages = stage_factory(root, context, validate, unchanged)
     settings = dict(VAR="o2", CLIMATOLOGY_MODE=mode(token), PHASE5_TOKEN=token,
                     OUT_PREFIX="phase5_o2", BASELINE_TAG=HIST, FUTURE_TAG=window)
 

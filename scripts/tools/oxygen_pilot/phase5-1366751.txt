@@ -1,0 +1,16 @@
+Accounting 1366751|COMPLETED|0:0|12:52:47
+PASS 0 percent saved 64.96425332522287
+PASS 1 percent saved 53.31221922585678
+PASS 2 percent saved 52.04483921791445
+PASS 3 percent saved 42.28192655420432
+PASS 4 percent saved 44.709913810136506
+PASS 5 percent saved 57.86546131326562
+case 0 IPSL-CM6A-LR ssp245 2050-2060 07 reference/candidate seconds 7349 2575 clean
+case 1 UKESM1-0-LL ssp585 2090-2100 DJF reference/candidate seconds 2785 1300 clean
+case 2 CNRM-ESM2-1 ssp126 2050-2060 02 reference/candidate seconds 3923 1881 clean
+case 3 MPI-ESM1-2-HR ssp245 2030-2040 DJF reference/candidate seconds 2193 1266 clean
+case 4 MPI-ESM1-2-LR ssp585 2090-2100  reference/candidate seconds 2208 1221 clean
+case 5 IPSL-CM6A-LR ssp245 2050-2060 07 reference/candidate seconds 7488 3155 clean
+Measured worker time saved 56.07% across 6 clean comparisons
+Pilot records consistent for six cases and 24 comparisons. This checks existing receipts only.
+Slurm success confirmed for the pilot only.

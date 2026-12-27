@@ -68,6 +68,24 @@ def snapshot(targets):
 # ==============================================================================
 # Temporary files and rollback links
 # ==============================================================================
+def same_stamp(current, saved):
+    """Across hosts compare the full hash, inode, size and mtime, including absence."""
+    if current is None or saved is None:
+        return current is saved
+    return (
+        len(current) == len(saved) == 2
+        and len(current[0]) == len(saved[0]) == 4
+        and current[0][1:] == saved[0][1:]
+        and current[1] == saved[1]
+    )
+
+
+def same_snapshot(current, saved):
+    return current.keys() == saved.keys() and all(
+        same_stamp(current[key], saved[key]) for key in current
+    )
+
+
 def sidecars(dest, token):
     """Keep both temporary paths on the destination filesystem."""
     prefix = f".{dest.name}.{token}"
@@ -100,7 +118,7 @@ def recover(targets, state, context):
     if done.exists():
         receipt = load(done)
         require(receipt["context"] == context and receipt["targets"] == current, "Stale release")
-        require(snapshot(targets) == receipt["published"], "Published product changed")
+        require(same_snapshot(snapshot(targets), receipt["published"]), "Published product changed")
         if txn:
             cleanup(targets, state, txn)
         return True
@@ -110,16 +128,16 @@ def recover(targets, state, context):
         for k, path in reversed(list(targets.items())):
             before = txn["before"][k]
             now = stamp(path)
-            if now == before:
+            if same_stamp(now, before):
                 continue
-            require(now == txn["after"][k], f"External change during recovery: {path}")
+            require(same_stamp(now, txn["after"][k]), f"External change during recovery: {path}")
             _, backup = sidecars(path, txn["token"])
             if before is None:
                 path.unlink()
             else:
-                require(stamp(backup) == before, f"Rollback copy unavailable: {backup}")
+                require(same_stamp(stamp(backup), before), f"Rollback copy unavailable: {backup}")
                 os.replace(backup, path)
-        require(snapshot(targets) == txn["before"], "Incomplete rollback")
+        require(same_snapshot(snapshot(targets), txn["before"]), "Incomplete rollback")
     else:
         require(txn["phase"] == "stage", "Unknown journal phase")
     cleanup(targets, state, txn)

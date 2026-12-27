@@ -45,9 +45,10 @@ from phase5_checkpoint import require
 STATE = Path.home() / ".oxygen-rebuild"
 UK = "UKESM1-0-LL"
 VARIABLES = "thetao so ph o2 chl uo vo zos mlotst siconc current_speed".split()
-PIN = "9a7f8d093eaf885b082ade3ba32d5d6ab152feb0045a17671053f9b9151a94b0"
+REFERENCE_PIN = r.recovery.REFERENCE_PIN
 
-KIT_NAME = "oxygen-rebuild-" + PIN[:12] + "-remaining-v1"
+PIN = "694c170534a94a373fa333aa3b9d44ff5c0808c6e678b83625ff707a8e23b4f6"
+KIT_NAME = "oxygen-rebuild-" + PIN[:12] + "-recovery-v3"
 
 
 def indices(text):
@@ -109,9 +110,14 @@ def receipt(i, published=True):
         )
     else:
         report = cp.load(state / "validated.json")
+        if i == 8 and report["code"] == REFERENCE_PIN:
+            group = b.GROUPS[i]
+            context = cp.digest([PIN, i, group, b.SHAPES, str(p.SB5)])
+            original = r.recovery.original_group(state, i, group, context, b.SHAPES, p.SB5)
+            require(original and original[1] == report, "Unverified original group 8")
     require(
         tuple(report["group"]) == b.GROUPS[i]
-        and report["code"] == PIN
+        and (report["code"] == PIN or (i == 8 and report["code"] == REFERENCE_PIN))
         and len(report["outputs"]) == 38,
         "Wrong group or bundle",
     )

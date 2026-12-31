@@ -4,13 +4,30 @@
 #
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
+#
+#  SPDX-License-Identifier: MIT
+#  No guarantees of correctness. Check settings before submission.
+#
+#  Convert selected individual-depth NetCDF subtrees to Parquet.
+#  SOURCE_ROOT="${depth_tree:?}" TARGET_ROOT="${parquet_tree:?}" \
+#    bash scripts/runners/products/run_export_ocean_downscaling_products_depths_to_parquet.sh
+#  Requires Bash 4 or later. Running or sourcing submits jobs and writes logs.
 # ==============================================================================
+
+
+# ==============================================================================
+#  1. Resolve paired NetCDF and Parquet trees
+# ==============================================================================
+
+# MAX_DEPTH_M selects default directories here. Each explicit root overrides
+# its own default. The source tree already determines which depths are present.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL_SCRIPT="${SCRIPT_DIR}/../../tools/export_ocean_downscaling_products_to_parquet.sh"
 LOG_DIR="/home/sandbox-sparc/cesmle-ocn-fetch/logs"
+
 MAX_DEPTH_M="${MAX_DEPTH_M:-}"
 MAX_DEPTH_M_LOWER="${MAX_DEPTH_M,,}"
 if [[ -z "${SOURCE_ROOT:-}" ]]; then
@@ -20,6 +37,7 @@ if [[ -z "${SOURCE_ROOT:-}" ]]; then
     SOURCE_ROOT="/home/SB5/ocean_downscaling_products_bydepth"
   fi
 fi
+
 if [[ -z "${TARGET_ROOT:-}" ]]; then
   if [[ -n "${MAX_DEPTH_M}" && "${MAX_DEPTH_M_LOWER}" != "all" ]]; then
     TARGET_ROOT="/home/SB5/ocean_downscaling_products_depths_parquet"
@@ -27,6 +45,11 @@ if [[ -z "${TARGET_ROOT:-}" ]]; then
     TARGET_ROOT="/home/SB5/ocean_downscaling_products_bydepth_parquet"
   fi
 fi
+
+# ==============================================================================
+#  2. Set the replacement policy and whole-model filters
+# ==============================================================================
+
 OVERWRITE="${OVERWRITE:-no}"
 FUTURE_MODELS="${FUTURE_MODELS:-auto}"
 # Production selection: omit retired branches; retain discovery of new models.
@@ -34,6 +57,13 @@ EXCLUDE_FUTURE_MODELS="${EXCLUDE_FUTURE_MODELS-cesm_f09_g16 legacy_downscaled_rc
 EXCLUDE_NODES="${EXCLUDE_NODES:-${SBATCH_EXCLUDE:-}}"
 read -r -a FUTURE_MODEL_LIST <<< "${FUTURE_MODELS}"
 read -r -a EXCLUDE_FUTURE_MODEL_LIST <<< "${EXCLUDE_FUTURE_MODELS}"
+
+
+# ==============================================================================
+#  3. Keep baseline fields and check future models against both lists
+# ==============================================================================
+
+# Test exclusions first, even for a model named in FUTURE_MODELS.
 
 contains_word() {
   local needle="$1"
@@ -58,10 +88,13 @@ include_subtree() {
     future/*)
       model="${rel_path#future/}"
       model="${model%%/*}"
-      if [[ -n "${EXCLUDE_FUTURE_MODELS}" ]] && contains_word "${model}" "${EXCLUDE_FUTURE_MODEL_LIST[@]}"; then
+      if [[ -n "${EXCLUDE_FUTURE_MODELS}" ]] \
+        && contains_word "${model}" "${EXCLUDE_FUTURE_MODEL_LIST[@]}"; then
         return 1
       fi
-      if [[ "${FUTURE_MODELS}" != "auto" ]] && ! contains_word "${model}" "${FUTURE_MODEL_LIST[@]}"; then
+
+      if [[ "${FUTURE_MODELS}" != "auto" ]] \
+        && ! contains_word "${model}" "${FUTURE_MODEL_LIST[@]}"; then
         return 1
       fi
       return 0
@@ -71,6 +104,11 @@ include_subtree() {
       ;;
   esac
 }
+
+
+# ==============================================================================
+#  4. Validate inputs and enumerate sorted subtrees
+# ==============================================================================
 
 mkdir -p "${LOG_DIR}"
 
@@ -101,6 +139,11 @@ if (( ${#SUBTREES[@]} == 0 )); then
   exit 1
 fi
 
+
+# ==============================================================================
+#  5. Report the selection and submit one job per subtree
+# ==============================================================================
+
 echo "Submitting curated ocean product individual-depth Parquet export jobs by subtree:"
 echo "SOURCE ROOT: ${SOURCE_ROOT}"
 echo "TARGET ROOT: ${TARGET_ROOT}"
@@ -109,14 +152,17 @@ echo "OVERWRITE  : ${OVERWRITE}"
 echo "FUTURE MODELS : ${FUTURE_MODELS}"
 echo "EXCLUDE FUTURE: ${EXCLUDE_FUTURE_MODELS:-<none>}"
 echo "EXCLUDE NODES : ${EXCLUDE_NODES:-<none>}"
+
 for subtree in "${SUBTREES[@]}"; do
   rel_path="${subtree#${SOURCE_ROOT}/}"
   out_subtree="${TARGET_ROOT}/${rel_path}"
   job_tag="$(echo "${rel_path}" | tr '/' '_' | tr -cd '[:alnum:]_')"
+
   sbatch_args=()
   if [[ -n "${EXCLUDE_NODES}" ]]; then
     sbatch_args+=(--exclude="${EXCLUDE_NODES}")
   fi
+
   jid=$(
     sbatch --parsable \
       --job-name="pqD_${job_tag}" \

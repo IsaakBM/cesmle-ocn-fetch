@@ -4,6 +4,14 @@
 #
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
+#
+#  SPDX-License-Identifier: MIT
+#  No guarantees of correctness. Check settings before submission.
+#
+#  Split curated NetCDFs into individual depths with optional GeoTIFF export.
+#  IN_ROOT="${source_tree:?}" OUT_ROOT="${depth_tree:?}" \
+#    bash scripts/runners/products/run_split_ocean_downscaling_products_by_depth.sh
+#  Requires Bash 4 or later. Running or sourcing submits jobs and writes logs.
 # ==============================================================================
 
 set -euo pipefail
@@ -22,6 +30,14 @@ set -euo pipefail
 #   - This runner remains lightweight and only handles discovery/submission/logging.
 # ==============================================================================
 
+
+# ==============================================================================
+#  1. Select the input tree, output naming and depth limit
+# ==============================================================================
+
+# Explicit roots win. An empty limit or the word all selects the original
+# bydepth tree. A numeric limit selects the separate depths tree by default.
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL_SCRIPT="${SCRIPT_DIR}/../../tools/split_ocean_downscaling_products_by_depth.sh"
 GEOTIFF_TOOL_SCRIPT="${SCRIPT_DIR}/../../tools/export_ocean_downscaling_products_to_geotiff.sh"
@@ -37,10 +53,12 @@ if [[ -z "${OUT_ROOT:-}" ]]; then
     OUT_ROOT="/home/SB5/ocean_downscaling_products_bydepth"
   fi
 fi
+
 TMP_DIR="${TMP_DIR:-${OUT_ROOT}/tmp_split_bydepth}"
 MIN_DECIMALS="${MIN_DECIMALS:-3}"
 INTEGER_WIDTH="${INTEGER_WIDTH:-4}"
 COPY_2D_FILES="${COPY_2D_FILES:-yes}"
+
 VARS="${VARS:-auto}"
 INCLUDE_BASELINE="${INCLUDE_BASELINE:-yes}"
 INCLUDE_FUTURE="${INCLUDE_FUTURE:-yes}"
@@ -51,6 +69,11 @@ EXCLUDE_NODES="${EXCLUDE_NODES:-${SBATCH_EXCLUDE:-}}"
 read -r -a VAR_LIST <<< "${VARS}"
 read -r -a FUTURE_MODEL_LIST <<< "${FUTURE_MODELS}"
 read -r -a EXCLUDE_FUTURE_MODEL_LIST <<< "${EXCLUDE_FUTURE_MODELS}"
+
+
+# ==============================================================================
+#  2. Validate baseline, future and GeoTIFF switches
+# ==============================================================================
 
 for flag_name in INCLUDE_BASELINE INCLUDE_FUTURE; do
   flag_value="${!flag_name}"
@@ -74,6 +97,11 @@ GEOTIFF_OUT_ROOT="${GEOTIFF_OUT_ROOT:-${OUT_ROOT}_geotiff}"
 GEOTIFF_OVERWRITE="${GEOTIFF_OVERWRITE:-${OVERWRITE:-no}}"
 GEOTIFF_CPUS_PER_TASK="${GEOTIFF_CPUS_PER_TASK:-5}"
 
+
+# ==============================================================================
+#  3. Check the requested workers and the input directory
+# ==============================================================================
+
 mkdir -p "${LOG_DIR}"
 
 if [[ ! -x "${TOOL_SCRIPT}" ]]; then
@@ -90,6 +118,14 @@ if [[ "${GEOTIFF}" == "yes" && ! -x "${GEOTIFF_TOOL_SCRIPT}" ]]; then
   echo "ERROR: GeoTIFF tool script not found or not executable: ${GEOTIFF_TOOL_SCRIPT}"
   exit 1
 fi
+
+
+# ==============================================================================
+#  4. Apply variable and model filters to the correct path component
+# ==============================================================================
+
+# A baseline subtree starts with a variable. A future subtree starts with
+# a model. Explicit model exclusions take precedence over the inclusion list.
 
 contains_word() {
   local needle="$1"
@@ -114,17 +150,22 @@ include_subtree() {
       if [[ "${VARS}" != "auto" ]] && ! contains_word "${variable}" "${VAR_LIST[@]}"; then
         return 1
       fi
+
       return 0
       ;;
     future/*)
       model="${rel_path#future/}"
       model="${model%%/*}"
-      if [[ -n "${EXCLUDE_FUTURE_MODELS}" ]] && contains_word "${model}" "${EXCLUDE_FUTURE_MODEL_LIST[@]}"; then
+      if [[ -n "${EXCLUDE_FUTURE_MODELS}" ]] \
+        && contains_word "${model}" "${EXCLUDE_FUTURE_MODEL_LIST[@]}"; then
         return 1
       fi
-      if [[ "${FUTURE_MODELS}" != "auto" ]] && ! contains_word "${model}" "${FUTURE_MODEL_LIST[@]}"; then
+
+      if [[ "${FUTURE_MODELS}" != "auto" ]] \
+        && ! contains_word "${model}" "${FUTURE_MODEL_LIST[@]}"; then
         return 1
       fi
+
       return 0
       ;;
     *)
@@ -133,15 +174,22 @@ include_subtree() {
   esac
 }
 
+
+# ==============================================================================
+#  5. Discover enabled subtrees in sorted order and report the selection
+# ==============================================================================
+
 mapfile -t SUBTREES < <(
   while IFS= read -r subtree; do
     include_subtree "${subtree}" && printf '%s\n' "${subtree}"
   done < <({
     if [[ "${INCLUDE_BASELINE}" == "yes" ]]; then
-      find "${IN_ROOT}/baseline" -mindepth 1 -maxdepth 1 -type d ! -name 'tmp*' 2>/dev/null
+      find "${IN_ROOT}/baseline" -mindepth 1 -maxdepth 1 \
+        -type d ! -name 'tmp*' 2>/dev/null
     fi
     if [[ "${INCLUDE_FUTURE}" == "yes" ]]; then
-      find "${IN_ROOT}/future" -mindepth 1 -maxdepth 1 -type d ! -name 'tmp*' 2>/dev/null
+      find "${IN_ROOT}/future" -mindepth 1 -maxdepth 1 \
+        -type d ! -name 'tmp*' 2>/dev/null
     fi
   } | sort)
 )
@@ -167,6 +215,11 @@ if [[ "${GEOTIFF}" == "yes" ]]; then
   echo "GEOTIFF OVERWRITE: ${GEOTIFF_OVERWRITE}"
 fi
 
+
+# ==============================================================================
+#  6. Submit the split jobs and link each optional raster export to its own split
+# ==============================================================================
+
 sbatch_args=()
 if [[ -n "${EXCLUDE_NODES}" ]]; then
   sbatch_args+=(--exclude="${EXCLUDE_NODES}")
@@ -190,6 +243,8 @@ for subtree in "${SUBTREES[@]}"; do
   echo "  submitted SUBTREE=${rel_path} as jobid=${jid}"
 
   if [[ "${GEOTIFF}" == "yes" ]]; then
+    # Use the new depth tree as the export input and retain the matching subtree.
+
     geotiff_out_subtree="${GEOTIFF_OUT_ROOT}/${rel_path}"
     geotiff_jid=$(
       sbatch --parsable \

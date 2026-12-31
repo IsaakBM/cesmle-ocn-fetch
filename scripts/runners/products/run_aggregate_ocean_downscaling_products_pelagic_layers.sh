@@ -4,6 +4,14 @@
 #
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
+#
+#  Historical vertical products on main. Keep the matching bin definition.
+#  bash scripts/runners/products/run_aggregate_ocean_downscaling_products_pelagic_layers.sh
+#  Reads SOURCE_ROOT. Running or sourcing creates logs and submits jobs.
+# ==============================================================================
+
+# ==============================================================================
+#  1. Select the product tree and model exclusions
 # ==============================================================================
 
 set -euo pipefail
@@ -33,47 +41,12 @@ for flag_name in INCLUDE_BASELINE INCLUDE_FUTURE; do
   fi
 done
 
-contains_word() {
-  local needle="$1"
-  shift
-  local candidate
 
-  for candidate in "$@"; do
-    [[ "${candidate}" == "${needle}" ]] && return 0
-  done
-  return 1
-}
+# ==============================================================================
+#  2. Check the worker and select historical subtrees
+# ==============================================================================
 
-include_subtree() {
-  local subtree="$1"
-  local rel_path model variable
-
-  rel_path="${subtree#${SOURCE_ROOT}/}"
-  case "${rel_path}" in
-    baseline/*)
-      variable="${rel_path#baseline/}"
-      variable="${variable%%/*}"
-      if [[ "${VARS}" != "auto" ]] && ! contains_word "${variable}" "${VAR_LIST[@]}"; then
-        return 1
-      fi
-      return 0
-      ;;
-    future/*)
-      model="${rel_path#future/}"
-      model="${model%%/*}"
-      if [[ -n "${EXCLUDE_FUTURE_MODELS}" ]] && contains_word "${model}" "${EXCLUDE_FUTURE_MODEL_LIST[@]}"; then
-        return 1
-      fi
-      if [[ "${FUTURE_MODELS}" != "auto" ]] && ! contains_word "${model}" "${FUTURE_MODEL_LIST[@]}"; then
-        return 1
-      fi
-      return 0
-      ;;
-    *)
-      return 0
-      ;;
-  esac
-}
+source "${SCRIPT_DIR}/../../lib/delivery/vertical_subtrees.sh"
 
 mkdir -p "${LOG_DIR}"
 
@@ -87,22 +60,12 @@ if [[ ! -d "${SOURCE_ROOT}" ]]; then
   exit 1
 fi
 
-mapfile -t SUBTREES < <(
-  while IFS= read -r subtree; do
-    include_subtree "${subtree}" && printf '%s\n' "${subtree}"
-  done < <({
-    if [[ "${INCLUDE_BASELINE}" == "yes" ]]; then
-      find "${SOURCE_ROOT}/baseline" -mindepth 1 -maxdepth 1 -type d ! -name 'tmp*' 2>/dev/null
-    fi
-    if [[ "${INCLUDE_FUTURE}" == "yes" ]]; then
-      find "${SOURCE_ROOT}/future" -mindepth 1 -maxdepth 1 -type d ! -name 'tmp*' 2>/dev/null
-    fi
-  } | sort)
-)
-if (( ${#SUBTREES[@]} == 0 )); then
-  echo "ERROR: No baseline/future aggregation subtrees found under: ${SOURCE_ROOT}"
-  exit 1
-fi
+select_aggregate_subtrees
+
+
+# ==============================================================================
+#  3. Retain the original resource and output settings
+# ==============================================================================
 
 echo "Submitting curated ocean product pelagic-layer aggregation jobs by subtree:"
 echo "SOURCE ROOT: ${SOURCE_ROOT}"

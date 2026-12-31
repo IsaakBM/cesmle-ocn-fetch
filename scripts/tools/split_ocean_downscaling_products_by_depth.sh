@@ -119,6 +119,8 @@ include_relative_path() {
     future/*)
       remainder="${rel_path#future/}"
       model="${remainder%%/*}"
+      # Both future/model/member and future/ensemble/statistic precede the scenario.
+      remainder="${remainder#*/}" # model or ensemble
       remainder="${remainder#*/}" # member/statistic
       remainder="${remainder#*/}" # scenario
       variable="${remainder%%/*}"

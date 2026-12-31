@@ -65,3 +65,6 @@ logs/
 
 # Local SB5 infographic deliverables
 /output/sb5_climate_infographics/
+
+# Private site identities for the Group 8 operator only
+.oxygen-group8.local.json

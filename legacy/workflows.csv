@@ -1,0 +1,14 @@
+family,relative_pattern,role,current_reference
+CESM acquisition,deprecated/scripts/bash/*.sh,retired download and TEMP trials,scripts/R/discover_ipcc_esgf_nci_cmip6.R
+CESM to GLORYS,deprecated/scripts/runners/cesm_to_glorys/*.sh,retained RCP85 route,scripts/runners/ipcc_esgf/
+CESM transfer,deprecated/scripts/core/add_cesm_members_to_glorys_with_coastal_fill.slurm.sh,retained member transfer,scripts/core/add_anomaly_to_baseline_with_coastal_fill.slurm.sh
+Three-column discovery,deprecated/scripts/lib/*.sh,obsolete member selection,scripts/lib/ipcc_esgf_discovery.sh
+Non-coastal transfer,deprecated/scripts/core/add_anomaly_to_baseline.slurm.sh,superseded transfer,scripts/core/add_anomaly_to_baseline_with_coastal_fill.slurm.sh
+Non-coastal runner,deprecated/scripts/runners/ipcc_esgf_to_hindcast/*.sh,superseded routing,scripts/runners/ipcc_esgf_to_hindcast/
+Coastal gap patch,deprecated/scripts/tools/*.sh,post-remap patch,scripts/tools/remap_hindcast_baseline_to_0p05_glorys_coast.sh
+Coastal gap runner,deprecated/scripts/runners/products/*.sh,post-remap patch runner,scripts/runners/products/run_remap_hindcast_baseline_to_0p05_glorys_coast.sh
+GLORYS batch,scripts/slurm/*glorys_*climatology.sh,historical submission,scripts/runners/glorys/
+GLORYS monthly,scripts/slurm/*glorys_monthly*.sh,historical preparation,scripts/runners/glorys/
+GLORYS climatology,scripts/slurm/glorys_window_climatology.slurm.sh,historical worker,scripts/core/
+CESM batch,scripts/slurm/*cesm*.sh,historical CESM and POP processing,scripts/runners/ipcc_esgf/
+Regrid submissions,scripts/slurm/run_regrid*.sh,historical submission and dependencies,scripts/core/temporal_aggregate_regrid.slurm.sh

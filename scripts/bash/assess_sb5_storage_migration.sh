@@ -11,9 +11,20 @@
 #    agreed target storage layout before deciding whether to archive legacy
 #    paths or keep compatibility aliases.
 #
+#  SPDX-License-Identifier: MIT
+#  No guarantees of correctness. Review the report before taking action.
+#
+#  Input is the mounted SB5 tree. Select a new private report directory.
+#  REPORT_DIR="${report_dir:?Set a fresh private report path}" bash scripts/bash/assess_sb5_storage_migration.sh
+#
 #  Notes:
 #    - This script does not move, delete, rename, copy, or symlink data.
 #    - It is intended to run on the cluster where /home/SB5 is mounted.
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Map legacy roots to proposed storage locations
 # ==============================================================================
 
 set -euo pipefail
@@ -42,6 +53,11 @@ ${SB5_ROOT}/ipcc_esgf_monthly_1deg	${SB5_ROOT}/ipcc_esgf/monthly_1deg	verify_the
 ${SB5_ROOT}/rcp85	${SB5_ROOT}/ipcc_esgf/cmip5_rcp85	verify_then_keep_legacy_alias
 EOF
 
+
+# ==============================================================================
+#  2. Compare directory sizes, file counts and sample paths
+# ==============================================================================
+
 echo "Writing read-only SB5 migration assessment to: ${REPORT_DIR}"
 
 {
@@ -52,38 +68,35 @@ echo "Writing read-only SB5 migration assessment to: ${REPORT_DIR}"
   echo "sample_limit: ${SAMPLE_LIMIT}"
 } > "${REPORT_DIR}/run_context.txt"
 
+# Keep the four fields in the same order for both sides of each comparison.
+# An array preserves empty inode output on hosts without compatible stat flags.
+inspect_storage_root() {
+  local root="$1" size files inode
+
+  root_details=("no" "NA" "NA" "NA")
+  if [[ -e "${root}" ]]; then
+    size="$(du -sh "${root}" 2>/dev/null | awk '{print $1}')"
+    files="$(find "${root}" -maxdepth "${MAX_DEPTH}" -type f 2>/dev/null | wc -l | tr -d ' ')"
+    inode="$(stat -c '%d:%i' "${root}" 2>/dev/null || stat -f '%d:%i' "${root}" 2>/dev/null || true)"
+    root_details=("yes" "${size}" "${files}" "${inode}")
+  fi
+}
+
+
 {
   printf 'legacy_root\ttarget_root\tlegacy_exists\ttarget_exists\tlegacy_size\ttarget_size\tlegacy_files_maxdepth%s\ttarget_files_maxdepth%s\tlegacy_inode\ttarget_inode\tstatus\n' \
     "${MAX_DEPTH}" "${MAX_DEPTH}"
 
   tail -n +2 "${MIGRATION_MAP}" | while IFS=$'\t' read -r legacy target status; do
-    legacy_exists="no"
-    target_exists="no"
-    legacy_size="NA"
-    target_size="NA"
-    legacy_files="NA"
-    target_files="NA"
-    legacy_inode="NA"
-    target_inode="NA"
-
-    if [[ -e "${legacy}" ]]; then
-      legacy_exists="yes"
-      legacy_size="$(du -sh "${legacy}" 2>/dev/null | awk '{print $1}')"
-      legacy_files="$(find "${legacy}" -maxdepth "${MAX_DEPTH}" -type f 2>/dev/null | wc -l | tr -d ' ')"
-      legacy_inode="$(stat -c '%d:%i' "${legacy}" 2>/dev/null || stat -f '%d:%i' "${legacy}" 2>/dev/null || true)"
-    fi
-
-    if [[ -e "${target}" ]]; then
-      target_exists="yes"
-      target_size="$(du -sh "${target}" 2>/dev/null | awk '{print $1}')"
-      target_files="$(find "${target}" -maxdepth "${MAX_DEPTH}" -type f 2>/dev/null | wc -l | tr -d ' ')"
-      target_inode="$(stat -c '%d:%i' "${target}" 2>/dev/null || stat -f '%d:%i' "${target}" 2>/dev/null || true)"
-    fi
+    inspect_storage_root "${legacy}"
+    legacy_info=("${root_details[@]}")
+    inspect_storage_root "${target}"
+    target_info=("${root_details[@]}")
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "${legacy}" "${target}" "${legacy_exists}" "${target_exists}" \
-      "${legacy_size}" "${target_size}" "${legacy_files}" "${target_files}" \
-      "${legacy_inode}" "${target_inode}" "${status}"
+      "${legacy}" "${target}" "${legacy_info[0]}" "${target_info[0]}" \
+      "${legacy_info[1]}" "${target_info[1]}" "${legacy_info[2]}" "${target_info[2]}" \
+      "${legacy_info[3]}" "${target_info[3]}" "${status}"
   done
 } > "${SUMMARY_FILE}"
 
@@ -115,6 +128,11 @@ echo "Writing read-only SB5 migration assessment to: ${REPORT_DIR}"
     done
   done
 } > "${SAMPLE_FILE}"
+
+
+# ==============================================================================
+#  3. Record compatibility examples and existing links for review
+# ==============================================================================
 
 {
   echo "#!/usr/bin/env bash"

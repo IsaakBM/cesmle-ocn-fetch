@@ -14,6 +14,15 @@
 #    - Check CMIP6, GLORYS, and biogeochemistry-hindcast inputs required by the
 #      planned monthly and season-ready climatology products
 #    - Write a reviewable CSV report without modifying or downloading source data
+#
+#  Submit one Slurm audit of monthly source coverage. Select a new CSV path.
+#  OUT_FILE="$report_csv" bash scripts/runners/products/run_audit_climatology_source_coverage.sh
+#  This submits a job and writes logs. Sourcing also submits the job.
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Resolve the audit tool, resources and selection
 # ==============================================================================
 
 set -euo pipefail
@@ -43,6 +52,11 @@ CPUS_PER_TASK="${CPUS_PER_TASK:-4}"
 MEMORY="${MEMORY:-8G}"
 WALLTIME="${WALLTIME:-04:00:00}"
 
+
+# ==============================================================================
+#  2. Check the tool and report paths
+# ==============================================================================
+
 if [[ ! -x "${TOOL_SCRIPT}" ]]; then
   echo "ERROR: Audit tool is missing or not executable: ${TOOL_SCRIPT}" >&2
   exit 1
@@ -58,6 +72,11 @@ echo "  partition : ${PARTITION}"
 echo "  workers   : ${CPUS_PER_TASK}"
 echo "  walltime  : ${WALLTIME}"
 echo "  mode      : read-only"
+
+
+# ==============================================================================
+#  3. Submit the reviewed settings and report the job ID
+# ==============================================================================
 
 jid="$(sbatch --parsable \
   --partition="${PARTITION}" \

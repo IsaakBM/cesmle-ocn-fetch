@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
 #  Slurm runner for curated ocean product integrity audit
+#
+#  Standardized for Isaac Brito-Morales (ibrito@conservation.org)
+#  SPDX-License-Identifier: MIT
+#  No guarantees of correctness.
+#
+#  Submit one Slurm audit of product structure and coverage. Select a new CSV path.
+#  OUT_FILE="$report_csv" bash scripts/runners/products/run_audit_ocean_downscaling_product_integrity.sh
+#  This submits a job and writes logs. Sourcing also submits the job.
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Resolve the audit tool, resources and selection
 # ==============================================================================
 
 set -euo pipefail
@@ -30,6 +43,11 @@ INCLUDE_FUTURE="${INCLUDE_FUTURE:-yes}"
 COMPUTE_STATS="${COMPUTE_STATS:-no}"
 FAIL_ON_ISSUE="${FAIL_ON_ISSUE:-yes}"
 
+
+# ==============================================================================
+#  2. Check the tool and report paths
+# ==============================================================================
+
 mkdir -p "${LOG_DIR}" "$(dirname "${OUT_FILE}")"
 
 if [[ ! -x "${TOOL_SCRIPT}" ]]; then
@@ -51,6 +69,11 @@ echo "INCLUDE FUTURE  : ${INCLUDE_FUTURE}"
 echo "COMPUTE STATS   : ${COMPUTE_STATS}"
 echo "FAIL ON ISSUE   : ${FAIL_ON_ISSUE}"
 echo "EXCLUDE NODES   : ${EXCLUDE_NODES:-<none>}"
+
+
+# ==============================================================================
+#  3. Submit the reviewed settings and report the job ID
+# ==============================================================================
 
 sbatch_args=()
 if [[ -n "${EXCLUDE_NODES}" ]]; then

@@ -5,6 +5,11 @@
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
 #
+#  Read 0.25-degree window climatologies and write unfilled 0.05-degree NetCDFs.
+#  OUT_ROOT="${comparison_dir:?Choose a separate output tree}" \
+#    bash scripts/tools/remap_hindcast_baseline_to_0p05.sh
+#  The default overwrite policy removes an existing result before remapping.
+#
 #  Please do not distribute or reuse without permission.
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
@@ -13,6 +18,11 @@
 # RETAINED FOR REPRODUCTION:
 #   Creates the distinct original 0.05 hindcast product without coastal filling.
 #   Production coastal baselines use remap_hindcast_baseline_to_0p05_glorys_coast.sh.
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Resolve the hindcast inputs and comparison grid
 # ==============================================================================
 
 set -euo pipefail
@@ -40,6 +50,7 @@ shopt -s nullglob
 #   NPROC                   : number of files to process in parallel
 #                             (default: 4)
 # ==============================================================================
+
 IN_ROOT="${IN_ROOT:-/home/SB5/reanalysis/global_ocean_biogeochemistry_hindcast/monthly_0p25}"
 OUT_ROOT="${OUT_ROOT:-/home/SB5/reanalysis/global_ocean_biogeochemistry_hindcast/monthly_0p05}"
 GRIDFILE="${GRIDFILE:-/home/SB5/reanalysis/glorys12v1/monthly_0p05/grid_0p05_global.txt}"
@@ -48,7 +59,15 @@ METHOD="${METHOD:-auto}"
 AUTO_METHOD_DEFAULT="${AUTO_METHOD_DEFAULT:-remapbil}"
 AUTO_METHOD_CURVILINEAR="${AUTO_METHOD_CURVILINEAR:-remapdis}"
 OVERWRITE="${OVERWRITE:-yes}"
+
+# The allocation supplies the file concurrency. Each CDO call uses one thread.
+
 NPROC="${SLURM_CPUS_PER_TASK:-4}"
+
+
+# ==============================================================================
+#  2. Validate the source directory, grid description and overwrite policy
+# ==============================================================================
 
 if [[ ! -d "${IN_ROOT}" ]]; then
   echo "ERROR: IN_ROOT does not exist: ${IN_ROOT}"
@@ -66,6 +85,14 @@ if [[ "${OVERWRITE}" != "yes" && "${OVERWRITE}" != "no" ]]; then
 fi
 
 mkdir -p "${OUT_ROOT}"
+
+
+# ==============================================================================
+#  3. Resolve the interpolation method for each input grid
+# ==============================================================================
+
+# An explicit operator takes precedence. In auto mode only curvilinear and
+# unstructured grids take the alternate operator. Unknown grids use the default.
 
 detect_gridtype() {
   local src="$1"
@@ -98,9 +125,15 @@ resolve_method() {
   esac
 }
 
+
+# ==============================================================================
+#  4. Mirror the relative input path and remap one climatology
+# ==============================================================================
+
 process_file() {
   local infile="$1"
-  local rel_path rel_dir out_dir base stem outfile tmp_out method_to_use
+  local rel_path rel_dir out_dir \
+    base stem outfile tmp_out method_to_use
 
   rel_path="${infile#${IN_ROOT}/}"
   rel_dir="$(dirname "${rel_path}")"
@@ -117,15 +150,23 @@ process_file() {
     return 0
   fi
 
+  # Retain the original replacement order for this comparison workflow.
+
   rm -f "${tmp_out}" "${outfile}"
 
   method_to_use="$(resolve_method "${infile}")"
   echo "[INFO ] ${rel_path} remap method resolved to: ${method_to_use}"
 
-  /usr/bin/cdo -L -O -P 1 "${method_to_use},${GRIDFILE}" "${infile}" "${tmp_out}"
+  /usr/bin/cdo -L -O -P 1 "${method_to_use},${GRIDFILE}" \
+    "${infile}" "${tmp_out}"
   mv -f "${tmp_out}" "${outfile}"
   echo "[DONE ] ${outfile}"
 }
+
+
+# ==============================================================================
+#  5. Expose the worker functions and report the resolved settings
+# ==============================================================================
 
 export IN_ROOT OUT_ROOT GRIDFILE METHOD AUTO_METHOD_DEFAULT AUTO_METHOD_CURVILINEAR OVERWRITE
 export -f detect_gridtype resolve_method process_file
@@ -143,6 +184,11 @@ fi
 echo "OVERWRITE              : ${OVERWRITE}"
 echo "PARALLEL FILES         : ${NPROC}"
 echo "============================================================"
+
+
+# ==============================================================================
+#  6. Discover window climatologies and distribute whole files across workers
+# ==============================================================================
 
 if [[ -z "${VARS}" ]]; then
   mapfile -t VAR_LIST < <(
@@ -171,7 +217,8 @@ for var in "${VAR_LIST[@]}"; do
     continue
   fi
 
-  mapfile -t files < <(find "${src_dir}" -maxdepth 1 -type f -name "*.nc" | sort)
+  mapfile -t files < <(find "${src_dir}" -maxdepth 1 \
+    -type f -name "*.nc" | sort)
   if (( ${#files[@]} == 0 )); then
     echo "[WARN] No climatology NetCDF files found for var=${var}: ${src_dir}"
     continue

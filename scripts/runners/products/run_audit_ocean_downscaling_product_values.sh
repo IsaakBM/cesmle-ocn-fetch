@@ -8,6 +8,15 @@
 #  Please do not distribute or reuse without permission.
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
+#
+#  Submit one Slurm audit of future product values. Select a new CSV path.
+#  OUT_FILE="$report_csv" bash scripts/runners/products/run_audit_ocean_downscaling_product_values.sh
+#  This submits a job and writes logs. Sourcing also submits the job.
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Resolve the audit tool, resources and selection
 # ==============================================================================
 
 set -euo pipefail
@@ -36,6 +45,11 @@ INCLUDE_ENSEMBLE="${INCLUDE_ENSEMBLE:-yes}"
 MAX_FILES="${MAX_FILES:-}"
 PROGRESS_EVERY="${PROGRESS_EVERY:-1}"
 
+
+# ==============================================================================
+#  2. Check the tool and report paths
+# ==============================================================================
+
 mkdir -p "${LOG_DIR}" "$(dirname "${OUT_FILE}")"
 
 if [[ ! -x "${TOOL_SCRIPT}" ]]; then
@@ -56,6 +70,11 @@ echo "INCLUDE ENS     : ${INCLUDE_ENSEMBLE}"
 echo "MAX FILES       : ${MAX_FILES:-<none>}"
 echo "PROGRESS EVERY  : ${PROGRESS_EVERY}"
 echo "EXCLUDE NODES   : ${EXCLUDE_NODES:-<none>}"
+
+
+# ==============================================================================
+#  3. Submit the reviewed settings and report the job ID
+# ==============================================================================
 
 sbatch_args=()
 if [[ -n "${EXCLUDE_NODES}" ]]; then

@@ -11,13 +11,28 @@
 #    assumptions that may need review before moving IPCC/ESGF processing to the
 #    new /home/SB5 storage layout.
 #
+#  SPDX-License-Identifier: MIT
+#  No guarantees of correctness. Review the report before taking action.
+#
+#  Input is the scripts tree. Select a new private CSV for the matches.
+#  OUT_FILE="${report_dir:?Set a fresh private report path}/paths.csv" Rscript scripts/R/audit_pipeline_path_assumptions.R
+#
 #  Notes:
 #    - This script is read-only with respect to code.
 #    - It writes a CSV audit report for review.
 # ==============================================================================
 
+
+# ==============================================================================
+#  1. Select source files and define the path review criteria
+# ==============================================================================
+
 options(stringsAsFactors = FALSE)
 
+#' Use the project default for unset or empty overrides.
+#' @param name Environment variable to read.
+#' @param default Fallback text.
+#' @return One character value.
 env_value <- function(name, default = "") {
   value <- Sys.getenv(name, unset = default)
   if (!nzchar(value)) default else value
@@ -82,6 +97,11 @@ patterns <- data.frame(
   stringsAsFactors = FALSE
 )
 
+
+# ==============================================================================
+#  2. Record matching lines by category
+# ==============================================================================
+
 script_files <- list.files(
   scan_root,
   pattern = "\\.(sh|R)$|\\.slurm\\.sh$",
@@ -91,31 +111,42 @@ script_files <- list.files(
 script_files <- script_files[file.info(script_files)$isdir == FALSE]
 script_files <- script_files[basename(script_files) != "audit_pipeline_path_assumptions.R"]
 
-matches <- list()
-match_i <- 1L
-
-for (file in script_files) {
+#' Record every matching rule, including overlapping hits on the same line.
+#' @param file Script path.
+#' @param patterns Table of expressions, categories and review notes.
+#' @param repo_root Project directory used for relative paths.
+#' @return A data frame of matching lines or NULL for a script with no matches.
+scan_script <- function(file, patterns, repo_root) {
   lines <- readLines(file, warn = FALSE)
   rel_file <- sub(paste0("^", gsub("([\\W])", "\\\\\\1", repo_root), "/?"), "", file)
 
-  for (p in seq_len(nrow(patterns))) {
-    hit <- grepl(patterns$pattern[[p]], lines, perl = TRUE)
-    if (!any(hit)) next
-
-    hit_lines <- which(hit)
-    for (line_no in hit_lines) {
-      matches[[match_i]] <- data.frame(
-        file = rel_file,
-        line = line_no,
-        category = patterns$category[[p]],
-        interpretation = patterns$interpretation[[p]],
-        text = trimws(lines[[line_no]]),
-        stringsAsFactors = FALSE
-      )
-      match_i <- match_i + 1L
+  matches <- lapply(seq_len(nrow(patterns)), function(p) {
+    positions <- grep(patterns$pattern[[p]], lines, perl = TRUE)
+    if (!length(positions)) {
+      return(NULL)
     }
-  }
+
+    data.frame(
+      file = rel_file,
+      line = positions,
+      category = patterns$category[[p]],
+      interpretation = patterns$interpretation[[p]],
+      text = trimws(lines[positions]),
+      stringsAsFactors = FALSE
+    )
+  })
+
+  do.call(rbind, matches)
 }
+
+
+matches <- lapply(script_files, scan_script, patterns = patterns, repo_root = repo_root)
+matches <- Filter(Negate(is.null), matches)
+
+
+# ==============================================================================
+#  3. Write the audit table and summarize affected files
+# ==============================================================================
 
 if (length(matches) == 0) {
   audit <- data.frame(
@@ -131,9 +162,9 @@ if (length(matches) == 0) {
 }
 
 dir.create(dirname(out_file), recursive = TRUE, showWarnings = FALSE)
-write.csv(audit, out_file, row.names = FALSE, na = "")
+utils::write.csv(audit, out_file, row.names = FALSE, na = "")
 
-summary <- aggregate(
+summary <- stats::aggregate(
   file ~ category,
   audit,
   function(x) length(unique(x))

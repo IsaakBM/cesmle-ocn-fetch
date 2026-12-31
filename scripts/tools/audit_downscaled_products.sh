@@ -5,6 +5,11 @@
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
 #
+#  Read a model tree and its reference climatologies. Write a CSV audit.
+#  OUT_FILE="${report_csv:?Choose a new report file}" \
+#    bash scripts/tools/audit_downscaled_products.sh
+#  Running or sourcing this file replaces the selected report.
+#
 #  Please do not distribute or reuse without permission.
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
@@ -14,6 +19,11 @@
 #    - Check expected target family, resolution, grid shape, units, levels
 #    - Compute coarse sanity statistics: min, max, and mean
 #    - Write a CSV report for cross-scenario/window review
+# ==============================================================================
+
+
+# ==============================================================================
+#  1. Select products, reference grids and report settings
 # ==============================================================================
 
 set -euo pipefail
@@ -52,10 +62,12 @@ SCENARIOS="${SCENARIOS:-}"
 VARS="${VARS:-thetao so uo vo zos mlotst siconc chl o2 ph}"
 WINDOWS="${WINDOWS:-}"
 RESOLUTIONS="${RESOLUTIONS:-0p05 0p25}"
+
 GLORYS_ROOT="${GLORYS_ROOT:-/home/SB5/reanalysis/glorys12v1/monthly_0p05}"
 HINDCAST_ROOT="${HINDCAST_ROOT:-/home/SB5/reanalysis/global_ocean_biogeochemistry_hindcast/monthly_0p05_glorys_coast}"
 HINDCAST_0P25_ROOT="${HINDCAST_0P25_ROOT:-/home/SB5/reanalysis/global_ocean_biogeochemistry_hindcast/monthly_0p25}"
 BASELINE_TAG="${BASELINE_TAG:-2006-2014}"
+
 OUT_FILE="${OUT_FILE:-data/manifests/downscaled_product_audit.csv}"
 COMPUTE_STATS="${COMPUTE_STATS:-yes}"
 MAX_FILES="${MAX_FILES:-}"
@@ -63,6 +75,11 @@ PROGRESS_EVERY="${PROGRESS_EVERY:-1}"
 
 GLORYS_BASELINE_VARS="${GLORYS_BASELINE_VARS:-thetao so uo vo zos mlotst siconc}"
 HINDCAST_BASELINE_VARS="${HINDCAST_BASELINE_VARS:-chl o2 ph}"
+
+
+# ==============================================================================
+#  2. Validate the filters and expand the requested lists
+# ==============================================================================
 
 if [[ "${COMPUTE_STATS}" != "yes" && "${COMPUTE_STATS}" != "no" ]]; then
   echo "ERROR: COMPUTE_STATS must be yes or no" >&2
@@ -100,6 +117,13 @@ read -r -a WINDOW_LIST <<< "${WINDOWS}"
 read -r -a RESOLUTION_LIST <<< "${RESOLUTIONS}"
 read -r -a GLORYS_VAR_LIST <<< "${GLORYS_BASELINE_VARS}"
 read -r -a HINDCAST_VAR_LIST <<< "${HINDCAST_BASELINE_VARS}"
+
+
+# ==============================================================================
+#  3. Match complete labels and quote CSV values
+# ==============================================================================
+
+# An empty filter accepts every candidate. A nonempty filter matches whole labels.
 
 contains_word() {
   local needle="$1"
@@ -142,6 +166,14 @@ csv_row() {
   printf '\n'
 }
 
+
+# ==============================================================================
+#  4. Choose the reference family and grid for each field
+# ==============================================================================
+
+# The physical reference is on 0.05 degrees. Hindcast products also have a
+# 0.25-degree route. Keep the original filename fallback for the native grid.
+
 target_family_for_var() {
   local var="$1"
 
@@ -178,13 +210,16 @@ baseline_file_for_product() {
   family="$(target_family_for_var "${var}")"
   case "${family}:${res}" in
     glorys:0p05)
-      printf '%s/%s/clim_windows/glorys12v1_%s_clim_%s.nc\n' "${GLORYS_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
+      printf '%s/%s/clim_windows/glorys12v1_%s_clim_%s.nc\n' \
+        "${GLORYS_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
       ;;
     hindcast:0p05)
-      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p05_global.nc\n' "${HINDCAST_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
+      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p05_global.nc\n' \
+        "${HINDCAST_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
       ;;
     hindcast:0p25)
-      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p25_global.nc\n' "${HINDCAST_0P25_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
+      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p25_global.nc\n' \
+        "${HINDCAST_0P25_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
       ;;
     *)
       printf '\n'
@@ -200,16 +235,23 @@ fallback_baseline_file_for_product() {
   family="$(target_family_for_var "${var}")"
   case "${family}:${res}" in
     hindcast:0p05)
-      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p05_global.nc\n' "${HINDCAST_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
+      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s_grid_0p05_global.nc\n' \
+        "${HINDCAST_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
       ;;
     hindcast:0p25)
-      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s.nc\n' "${HINDCAST_0P25_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
+      printf '%s/%s/clim_windows/global_ocean_biogeochemistry_hindcast_%s_clim_%s.nc\n' \
+        "${HINDCAST_0P25_ROOT}" "${var}" "${var}" "${BASELINE_TAG}"
       ;;
     *)
       printf '\n'
       ;;
   esac
 }
+
+
+# ==============================================================================
+#  5. Read variable attributes, grid geometry and level counts
+# ==============================================================================
 
 get_attr() {
   local file="$1"
@@ -269,6 +311,14 @@ level_count() {
   cdo -s showlevel "${file}" 2>/dev/null \
     | awk '{print NF; exit}' || true
 }
+
+
+# ==============================================================================
+#  6. Summarize the CDO values and assign the first applicable review status
+# ==============================================================================
+
+# For the mean, each numeric field summary contributes once. An empty
+# reduction remains empty so the report can flag missing statistics.
 
 stat_values_to_single() {
   local reducer="$1"
@@ -339,6 +389,11 @@ status_from_checks() {
   fi
 }
 
+
+# ==============================================================================
+#  7. List candidates in stable order and write the report header
+# ==============================================================================
+
 tmp_files="$(mktemp)"
 trap 'rm -f "${tmp_files}"' EXIT
 
@@ -352,9 +407,16 @@ echo "Writing audit to: ${OUT_FILE}" >&2
 csv_row \
   model member scenario var resolution window target_family file \
   expected_resolution baseline_file baseline_exists \
-  gridtype xsize ysize xinc yinc baseline_gridtype baseline_xsize baseline_ysize baseline_xinc baseline_yinc grid_matches_baseline \
+  gridtype xsize ysize xinc yinc \
+  baseline_gridtype baseline_xsize baseline_ysize baseline_xinc baseline_yinc \
+  grid_matches_baseline \
   levels units standard_name long_name min max mean status notes \
   > "${OUT_FILE}"
+
+
+# ==============================================================================
+#  8. Compare each selected field with its baseline and report the evidence
+# ==============================================================================
 
 inspected=0
 while IFS= read -r file; do
@@ -376,6 +438,8 @@ while IFS= read -r file; do
   if (( inspected == 1 || inspected % PROGRESS_EVERY == 0 )); then
     echo "[${inspected}] ${scenario}/${var}/${resolution}/${window}" >&2
   fi
+
+  # Resolve the preferred climatology before trying the older naming convention.
 
   family="$(target_family_for_var "${var}")"
   expected_res="$(expected_resolution_for_var "${var}" "${resolution}")"
@@ -401,7 +465,8 @@ while IFS= read -r file; do
   grid_matches_baseline="no"
 
   if [[ "${baseline_exists}" == "yes" ]]; then
-    IFS=$'\t' read -r baseline_gridtype baseline_xsize baseline_ysize baseline_xinc baseline_yinc < <(grid_summary "${baseline_file}")
+    IFS=$'\t' read -r baseline_gridtype baseline_xsize baseline_ysize baseline_xinc baseline_yinc \
+      < <(grid_summary "${baseline_file}")
     if gridtypes_compatible "${gridtype}" "${baseline_gridtype}" \
       && [[ "${xsize}" == "${baseline_xsize}" \
       && "${ysize}" == "${baseline_ysize}" \
@@ -415,6 +480,9 @@ while IFS= read -r file; do
   units="$(get_attr "${file}" "${var}" units)"
   standard_name="$(get_attr "${file}" "${var}" standard_name)"
   long_name="$(get_attr "${file}" "${var}" long_name)"
+
+  # Skipping statistics and requesting statistics that return no numbers
+  # produce different notes and review status.
 
   vmin=""
   vmax=""
@@ -434,14 +502,17 @@ while IFS= read -r file; do
     notes="statistics skipped"
   fi
 
-  status="$(status_from_checks "${expected_res}" "${grid_matches_baseline}" "${baseline_exists}" "${stats_ok}")"
+  status="$(status_from_checks "${expected_res}" "${grid_matches_baseline}" \
+    "${baseline_exists}" "${stats_ok}")"
 
   csv_row \
     "${model}" "${member}" "${scenario}" "${var}" "${resolution}" "${window}" "${family}" "${file}" \
     "${expected_res}" "${baseline_file}" "${baseline_exists}" \
     "${gridtype}" "${xsize}" "${ysize}" "${xinc}" "${yinc}" \
-    "${baseline_gridtype}" "${baseline_xsize}" "${baseline_ysize}" "${baseline_xinc}" "${baseline_yinc}" "${grid_matches_baseline}" \
-    "${levels}" "${units}" "${standard_name}" "${long_name}" "${vmin}" "${vmax}" "${vmean}" "${status}" "${notes}" \
+    "${baseline_gridtype}" "${baseline_xsize}" "${baseline_ysize}" "${baseline_xinc}" "${baseline_yinc}" \
+    "${grid_matches_baseline}" \
+    "${levels}" "${units}" "${standard_name}" "${long_name}" \
+    "${vmin}" "${vmax}" "${vmean}" "${status}" "${notes}" \
     >> "${OUT_FILE}"
 done < "${tmp_files}"
 

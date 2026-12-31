@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 800 244" width="800" height="244" role="img" aria-labelledby="title desc">
+  <title id="title">How the workflow projects local salinity</title>
+  <desc id="desc">Conceptual coastal grids. The fine-scale baseline plus the climate model’s future minus historical salinity change, mapped to the same grid, gives a local projection. Colours are illustrative and carry no numerical values.</desc>
+  <defs>
+    <clipPath id="bounds"><rect width="204" height="132" rx="10"/></clipPath>
+    <pattern id="fine" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 12V0H12" fill="none" stroke="#fff" stroke-width=".9" opacity=".52"/>
+    </pattern>
+    <pattern id="coarse" width="51" height="44" patternUnits="userSpaceOnUse">
+      <path d="M0 44V0H51" fill="none" stroke="#fff" stroke-width="2"/>
+    </pattern>
+    <g id="coast" fill="#f7eed7" stroke="#fff9ec" stroke-width="2" stroke-linejoin="round">
+      <path d="M-3 135V-4H116L102 4 94 5 85 16 68 19 63 28 49 30 42 39 46 44 35 51 37 57 51 59 59 66 60 74 50 83 28 87 24 99 14 101 19 113 11 118 12 134Z"/>
+      <path d="M72 39L80 34 91 33 88 41 78 45 73 44Z M64 50L68 46 70 51 65 54Z"/>
+    </g>
+    <path id="shelf" d="M-2 142 C20 109 36 111 61 96 S72 66 68 59 S85 52 103 38 S102 15 140 -5 H-3Z"/>
+    <path id="front" d="M28 140 C46 118 89 119 99 87 S133 57 142 34 S164 7 193 -6 H-4V140Z"/>
+    <path id="ocean" d="M66 142 C109 121 127 121 149 93 S167 64 211 44 V-3 H-4 V142Z"/>
+    <g id="lines" fill="none" stroke="#e2ffff" stroke-width="1.2" opacity=".7">
+      <use xlink:href="#shelf"/><use xlink:href="#front"/><use xlink:href="#ocean"/>
+    </g>
+  </defs>
+  <rect width="800" height="244" rx="15" fill="#f1f6f8"/>
+  <g transform="translate(22 18)" clip-path="url(#bounds)">
+    <rect width="204" height="132" fill="#103e67"/>
+    <use xlink:href="#ocean" fill="#17638b"/>
+    <use xlink:href="#front" fill="#2296a8"/>
+    <use xlink:href="#shelf" fill="#70cabe"/>
+    <use xlink:href="#lines"/><rect width="204" height="132" fill="url(#fine)"/>
+    <use xlink:href="#coast"/>
+  </g>
+  <g transform="translate(298 18)" clip-path="url(#bounds)">
+    <rect width="204" height="132" fill="#f7eed7"/>
+    <path fill="#e1924a" d="M102 0h51v44h-51zM51 44h51v44H51zM0 88h51v44H0z"/>
+    <path fill="#f1b76d" d="M153 0h51v44h-51zM102 44h51v44h-51zM51 88h51v44H51z"/>
+    <path fill="#fbd392" d="M153 44h51v44h-51zM102 88h51v44h-51z"/>
+    <path fill="#f9e4bf" d="M153 88h51v44h-51z"/>
+    <rect width="204" height="132" fill="url(#coarse)"/>
+    <use xlink:href="#coast" fill-opacity=".35" stroke-dasharray="4 4"/>
+  </g>
+  <g transform="translate(574 18)" clip-path="url(#bounds)">
+    <rect width="204" height="132" fill="#123d64"/>
+    <use xlink:href="#ocean" fill="#18587c" transform="translate(-12 -4)"/>
+    <use xlink:href="#front" fill="#1e8296" transform="translate(-10 -5)"/>
+    <use xlink:href="#shelf" fill="#54b8b1" transform="translate(-4 -2)"/>
+    <rect width="204" height="132" fill="url(#fine)"/>
+    <use xlink:href="#coast"/>
+  </g>
+  <path d="M247 84h30m-15-15v30m261-22h30m-30 14h30" stroke="#12384b" stroke-width="5" stroke-linecap="round"/>
+  <g text-anchor="middle" font-family="Arial, Helvetica, sans-serif" fill="#11354a">
+    <g font-size="26" font-weight="bold">
+      <text x="124" y="184">Local baseline</text><text x="400" y="184">Model change</text><text x="676" y="184">Projection</text>
+    </g>
+    <g font-size="22" fill="#34586a">
+      <text x="124" y="216">2006–2014</text><text x="400" y="216">Future − historical</text><text x="676" y="216">2050–2060</text>
+    </g>
+  </g>
+</svg>

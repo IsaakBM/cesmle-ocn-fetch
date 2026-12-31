@@ -4,6 +4,10 @@
 #
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@conservation.org)
+#
+#  Preview the staged tree without creating logs, running GDAL or submitting jobs.
+#  DRY_RUN=yes ./scripts/runners/products/run_create_cog_sample_products.sh
+#  Only DRY_RUN=no requests submission.
 # ==============================================================================
 
 set -euo pipefail
@@ -42,8 +46,6 @@ case "${OVERWRITE}" in yes|no) ;; *) echo "ERROR: OVERWRITE must be yes or no"; 
 case "${VALIDATE}" in yes|no) ;; *) echo "ERROR: VALIDATE must be yes or no"; exit 1 ;; esac
 case "${WRITE_MANIFESTS}" in yes|no) ;; *) echo "ERROR: WRITE_MANIFESTS must be yes or no"; exit 1 ;; esac
 case "${SUBMIT_MODE}" in subtrees|single|validate_only) ;; *) echo "ERROR: SUBMIT_MODE must be subtrees, single, or validate_only"; exit 1 ;; esac
-
-mkdir -p "${LOG_DIR}"
 
 if [[ ! -x "${TOOL_SCRIPT}" ]]; then
   echo "ERROR: Tool script not found or not executable: ${TOOL_SCRIPT}"
@@ -103,6 +105,8 @@ collect_subtrees() {
       2>/dev/null | sort
   )
 
+  # An empty printf argument list would emit a blank full-tree prefix.
+  (( ${#first_pass[@]} > 0 )) || return 0
   expanded=()
   for root in "${first_pass[@]}"; do
     rel_path="${root#${SOURCE_ROOT}/}"
@@ -116,6 +120,7 @@ collect_subtrees() {
     esac
   done
 
+  (( ${#expanded[@]} > 0 )) || return 0
   if [[ "${SPLIT_ENSEMBLE_STATS}" == "yes" ]]; then
     first_pass=("${expanded[@]}")
     expanded=()
@@ -165,7 +170,15 @@ collect_subtrees() {
   printf '%s\n' "${expanded[@]}" | sort -u
 }
 
-echo "Submitting Shiny-viewer COG sample product workflow:"
+# ==============================================================================
+#  Inspect the same selection before any scheduler or filesystem changes
+# ==============================================================================
+
+if [[ "${DRY_RUN}" == "yes" ]]; then
+  echo "Preview only. No jobs will be submitted."
+else
+  echo "Submitting Shiny-viewer COG sample product workflow:"
+fi
 echo "SOURCE ROOT       : ${SOURCE_ROOT}"
 echo "COG ROOT          : ${COG_ROOT}"
 echo "SUBMIT MODE       : ${SUBMIT_MODE}"
@@ -178,6 +191,57 @@ echo "RIO VALIDATE      : ${VALIDATE_RIO}"
 echo "EXPECTED ROWS     : layers=${EXPECT_LAYERS_ROWS} depths=${EXPECT_DEPTHS_ROWS} combined=${EXPECT_COMBINED_ROWS}"
 echo "EXCLUDE NODES     : ${EXCLUDE_NODES:-<none>}"
 
+if [[ "${DRY_RUN}" == "yes" ]]; then
+  case "${VALIDATE_RIO}" in
+    auto|yes|no) ;;
+    *) echo "ERROR: VALIDATE_RIO must be auto, yes, or no" >&2; exit 1 ;;
+  esac
+  if [[ "${SUBMIT_MODE}" == "subtrees" ]]; then
+    for setting in SPLIT_FUTURE_SCENARIOS SPLIT_ENSEMBLE_STATS; do
+      case "${!setting}" in
+        yes|no) ;;
+        *) echo "ERROR: ${setting} must be yes or no" >&2; exit 1 ;;
+      esac
+    done
+  fi
+  if [[ "${WRITE_MANIFESTS}" == "yes" || "${VALIDATE}" == "yes" ]]; then
+    for count in "${EXPECT_LAYERS_ROWS}" "${EXPECT_DEPTHS_ROWS}" "${EXPECT_COMBINED_ROWS}"; do
+      if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: Expected manifest row counts must be non-negative integers" >&2
+        exit 1
+      fi
+    done
+  fi
+fi
+
+if [[ "${SUBMIT_MODE}" == "subtrees" ]]; then
+  SUBTREES=()
+  while IFS= read -r subtree; do
+    [[ -n "${subtree}" ]] && SUBTREES+=("${subtree}")
+  done < <(collect_subtrees)
+  if (( ${#SUBTREES[@]} == 0 )); then
+    echo "ERROR: No layers/depths subtrees found under: ${SOURCE_ROOT}"
+    exit 1
+  fi
+fi
+
+if [[ "${DRY_RUN}" == "yes" ]]; then
+  echo "WRITE MANIFESTS   : ${WRITE_MANIFESTS}"
+  case "${SUBMIT_MODE}" in
+    single) echo "Plan one full-tree job with conversion." ;;
+    validate_only) echo "Plan one full-tree job without conversion." ;;
+    subtrees)
+      for subtree in "${SUBTREES[@]}"; do
+        printf 'Plan conversion for %s\n' "${subtree#${SOURCE_ROOT}/}"
+      done
+      echo "Plan one final job after all conversions succeed."
+      ;;
+  esac
+  exit 0
+fi
+
+mkdir -p "${LOG_DIR}"
+
 if [[ "${SUBMIT_MODE}" == "single" ]]; then
   jid="$(submit_job "cog_sample_all" "" "${WRITE_MANIFESTS}" "${VALIDATE}" "yes")"
   echo "Submitted all-tree COG sample product job as jobid=${jid}"
@@ -188,15 +252,6 @@ if [[ "${SUBMIT_MODE}" == "validate_only" ]]; then
   jid="$(submit_job "cog_sample_validate" "" "${WRITE_MANIFESTS}" "${VALIDATE}" "no")"
   echo "Submitted COG manifest/full-tree validation job as jobid=${jid}"
   exit 0
-fi
-
-SUBTREES=()
-while IFS= read -r subtree; do
-  SUBTREES+=("${subtree}")
-done < <(collect_subtrees)
-if (( ${#SUBTREES[@]} == 0 )); then
-  echo "ERROR: No layers/depths subtrees found under: ${SOURCE_ROOT}"
-  exit 1
 fi
 
 job_ids=()

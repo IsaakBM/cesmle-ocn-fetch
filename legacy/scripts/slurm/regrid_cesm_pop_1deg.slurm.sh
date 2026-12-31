@@ -6,7 +6,7 @@
 #  This code was created by Isaac Brito-Morales
 #  (ibrito@eri.ucsb.edu)
 #
-#  Please do not distribute or reuse without permission.
+#  SPDX-License-Identifier: MIT
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
 #

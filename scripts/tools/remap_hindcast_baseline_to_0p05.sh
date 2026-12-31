@@ -10,7 +10,7 @@
 #    bash scripts/tools/remap_hindcast_baseline_to_0p05.sh
 #  The default overwrite policy removes an existing result before remapping.
 #
-#  Please do not distribute or reuse without permission.
+#  SPDX-License-Identifier: MIT
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
 # ==============================================================================

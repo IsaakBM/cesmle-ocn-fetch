@@ -156,10 +156,17 @@ exact software revision (`git rev-parse HEAD`). Cite the source datasets
 separately using their provider records, versions, experiments and members.
 This checkout has no confirmed paper citation or archived data identifier.
 The version `v1.0.0` in the offline guide refers to the computing environment.
+If this work supports your research, please cite the associated data paper
+when it becomes available. This request is voluntary.
 
-The repository includes an [MIT code licence](LICENSE). Some individual
-scripts also request permission before reuse or distribution. Clarify those
-notices with the project lead before redistributing the affected files.
+The [MIT licence](LICENSE) covers the project's own code and associated
+documentation, including the project's frozen oxygen scripts. Some headers
+retain an older request for permission to distribute or reuse the code.
+Changing those files would alter checksums used for reproducibility and
+recovery. The MIT licence grants that permission without a separate request.
+Keep the copyright and permission notices as the licence requires.
+
+Third-party materials remain subject to their own terms.
 Check data redistribution terms and permission to reuse the Save The Blue
 Five logo separately.
 

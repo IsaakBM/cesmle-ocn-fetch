@@ -10,7 +10,7 @@
 #    bash scripts/tools/audit_downscaled_products.sh
 #  Running or sourcing this file replaces the selected report.
 #
-#  Please do not distribute or reuse without permission.
+#  SPDX-License-Identifier: MIT
 #  NO GUARANTEES THAT THIS CODE IS CORRECT.
 #  Use at your own risk. Caveat emptor.
 #

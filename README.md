@@ -4,14 +4,21 @@
 
 **How might temperature and oxygen change at the depths where marine species live?**
 
-A marine ecologist studying a reef may want to compare warming at the
-surface with warming at the depth of the corals. Save The Blue Five is
-developing global ocean projections for comparisons like this across
-seasons and emissions scenarios, down to 600 m where data allow.
+Save The Blue Five is developing global ocean projections to help marine
+ecologists compare conditions where species have been recorded, across
+seasons and down to 600 m where data allow. For example, conservation
+teams could compare warming near the surface with warming at the depths
+where green turtles feed to decide where to monitor water temperature.
 
-**Data paper in preparation.** The [11 planned variables](#what-the-projections-cover),
-[source catalogues](data/manifests/README.md) and [code](scripts/README.md)
-are documented here. The projected grids await validation and release.
+**Data paper in preparation.** You can inspect the [11 planned variables](#what-the-projections-cover)
+and [source catalogues](data/manifests/README.md) now. The projected grids
+await validation and release.
+
+[Interpret a projection](docs/ocean-projections.md#interpret-a-projection)
+· [Find source data](docs/ocean-projections.md#data-availability-citation-and-rights)
+· [Explore the code](scripts/README.md)
+· [Check viewer coverage](docs/ocean-projections.md#what-the-viewer-can-show)
+· [Cite the work](docs/ocean-projections.md#how-to-cite-this-work)
 
 <a id="from-the-two-model-runs-to-a-salinity-estimate"></a>
 ## From a climate model to a local projection
@@ -63,16 +70,19 @@ or [check units and depth coverage](docs/ocean-projections.md#from-source-to-res
 <a id="data-availability-citation-and-rights"></a>
 ## Data access and citation
 
-Use the [access guide](docs/ocean-projections.md#data-availability-citation-and-rights)
-to find the source data through ESGF and Copernicus Marine. Cite the
-datasets you use and record the exact revision of `cesmle-ocn-fetch`.
-The paper citation and permanent data identifier are pending.
+The [access guide](docs/ocean-projections.md#data-availability-citation-and-rights)
+points to ESGF and Copernicus Marine. The full grids are held separately.
+The planned Shiny viewer has no confirmed public link here.
+
+Record the [code revision and source datasets](docs/ocean-projections.md#how-to-cite-this-work)
+you use. The paper citation and permanent data identifier are pending.
+We welcome citation of the paper when available. This is voluntary.
 
 Isaac Brito-Morales leads the scientific work. OpenAI Codex assisted with
 repository organisation, documentation, the diagram and offline checks.
 
 The [MIT licence](LICENSE) covers project code and documentation, including
-frozen scripts with earlier notices. [Reuse terms](docs/ocean-projections.md#data-availability-citation-and-rights)
+frozen scripts with earlier notices. [Reuse terms](docs/ocean-projections.md#credits-and-reuse)
 for data and artwork are separate.
 
 <a id="rehearse-a-paper-selection-offline"></a>

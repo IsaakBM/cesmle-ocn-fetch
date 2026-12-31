@@ -1,10 +1,45 @@
 # Ocean projections · Sources and interpretation
 
-[Project overview](../README.md) · [Fields and units](#from-source-to-result) · [Time and model spread](#monthly-and-seasonal-product-design) · [Access and rights](#data-availability-citation-and-rights)
+[Project overview](../README.md) · [Fields and units](#from-source-to-result) · [Time and model spread](#monthly-and-seasonal-product-design) · [Access and rights](#data-availability-citation-and-rights) · [Code guide](../scripts/README.md)
 
-The inventory describes 11 planned fields and one diagnostic. The examples
-below trace the inputs for a projection. You can run the catalogue check
-without downloading ocean data.
+The [inventory](../data/manifests/paper_products.csv) describes 11 planned
+fields and one diagnostic. [Trace a salinity record](#trace-one-field-from-the-catalogue)
+without downloading ocean data, or [check what the proposed viewer would show](#what-the-viewer-can-show).
+
+## Interpret a projection
+
+**At a green turtle feeding site, would the water warm more near the surface
+or at feeding depth in December–February?** This example illustrates how
+to design a comparison. It uses no turtle observations or measured trends.
+The projected grids still await scientific validation.
+
+1. **Match the habitat.** Use independent observations to establish the
+   location, season and feeding depth. A surface sighting alone cannot
+   establish feeding depth. For potential temperature (`thetao`, °C), record the shallowest
+   wet level and the depth centre closest to the observed feeding depth.
+   Check that the two levels are distinct and both lie in water at the site.
+2. **Compare warming at each depth.** Under SSP2-4.5, subtract the 2006–2014
+   December–February average from the 2050–2060 average at **each** level.
+   Compare those two changes for the same model and member. Comparing the
+   two future temperatures alone would also include the historical
+   temperature difference between depths.
+3. **Check local support.** The method assumes the model’s change applies
+   to the local baseline. Two neighbouring 0.05° cells may differ because
+   their baselines differ even if the model projects the same warming in
+   both. Check the water mask and coastal filling at both depths. If either
+   level lacks a valid value, omit that pair and report the gap. Treating
+   a missing change as zero would imply no warming or cooling.
+4. **Check agreement.** Compare the changes for models present at both
+   depths. Read the [model count and spread](#monthly-and-seasonal-product-design)
+   at each level. Even equal counts can hide different contributors.
+   Report which models agree on the direction of the contrast and which
+   disagree. The spread measures differences among these models. It cannot
+   tell you the probability of a particular outcome.
+
+Such a comparison could help prioritise sites for temperature monitoring.
+Seasonal averages cannot predict the timing of a heatwave or establish how
+turtles will respond. See the [method assumptions](pipeline_reference.md#methodological-assumptions)
+and [checks required before release](pipeline_validation_and_release.md).
 
 ## Trace one field from the catalogue
 
@@ -81,8 +116,20 @@ explains the inventory columns, inputs and open questions.
 
 The proposed [delivery formats](../scripts/runners/products/) are NetCDF,
 GeoTIFF and Parquet. Individual depth centres through 600 m differ from
-historical layer averages. The proposed Shiny viewer uses cloud-optimized
-GeoTIFFs (COGs) for whole-window 0.05° fields only and excludes model counts.
+historical layer averages.
+
+### What the viewer can show
+
+The planned Shiny viewer would display **whole-period averages at 0.05°**
+from cloud-optimised GeoTIFFs (COGs). This checkout includes the
+[sample preparation code](../scripts/tools/stage_ocean_downscaling_sample_products.sh)
+and [COG conversion code](../scripts/tools/create_cog_sample_products.sh).
+It provides no confirmed public viewer address.
+
+The [viewer selection](ocean_pipeline.md#what-the-workflow-checks) excludes
+seasonal fields and model counts. The turtle comparison would need the
+seasonal NetCDF fields for individual models and the corresponding
+ensemble statistics. A whole-period map cannot answer that question.
 
 ## Monthly and seasonal product design
 
@@ -139,19 +186,42 @@ against their NetCDF sources. See the [validation and release procedure](pipelin
 
 ## Data availability, citation and rights
 
-The repository supplies source identifiers, catalogue URLs and checksums.
-The full inputs and derived grids reside on managed storage outside this
-checkout. Obtain model files through ESGF and the reanalysis and hindcast
-through Copernicus Marine under the relevant provider terms. The [GLORYS downloader](../scripts/bash/download_GLORYS_parallel.sh)
-requires a Copernicus Marine login. Catalogue URLs can change.
+**Model inputs.** Use the [source selection guide](../data/manifests/README.md)
+to find the CMIP6 model, experiment and member. The [ESGF file catalogue](../data/manifests/ipcc_esgf_nci_cmip6_ocean_plus_siconc_wget_manifest.csv)
+lists filenames, download URLs and checksums. Replica URLs can change.
 
-For work using this development version, record `cesmle-ocn-fetch` and the
-exact software revision (`git rev-parse HEAD`). Cite the source datasets
-separately using their provider records, versions, experiments and members.
-This checkout has no confirmed paper citation or archived data identifier.
-The version `v1.0.0` in the offline guide refers to the computing environment.
-If this work supports your research, please cite the associated data paper
-when it becomes available. This request is voluntary.
+**Local baselines.** Consult the Copernicus Marine records for
+[GLORYS12v1 physics](https://data.marine.copernicus.eu/product/GLOBAL_MULTIYEAR_PHY_001_030/description)
+and the [Global Ocean Biogeochemistry Hindcast](https://data.marine.copernicus.eu/product/GLOBAL_MULTIYEAR_BGC_001_029/description).
+Match the dataset identifier to `baseline_dataset` in the inventory.
+The [GLORYS downloader](../scripts/bash/download_GLORYS_parallel.sh)
+requires a Copernicus Marine login. Follow each provider’s access terms.
+
+**Project grids.** Full inputs and derived grids are held on managed
+storage outside this checkout. Access requires separate permission.
+The [catalogue example](#trace-one-field-from-the-catalogue) is available
+without that access. The [restricted rehearsal](#rehearse-a-paper-selection-offline)
+uses synthetic tasks and cannot verify ocean values.
+
+### How to cite this work
+
+- **Code used today.** Record `IsaakBM/cesmle-ocn-fetch` and the full
+  commit returned by `git rev-parse HEAD` in the checkout you used.
+  Describe any local changes separately. The offline guide’s `v1.0.0`
+  identifies the computing environment only.
+- **Source data.** Use each provider’s recommended citation and credit
+  the modelling groups and data producers named in those records. For the
+  [salinity example](#trace-one-field-from-the-catalogue), record IPSL-CM6A-LR,
+  `r1i1p1f1`, `gn`, `historical` (`v20180803`) and `ssp245` (`v20190119`).
+  Cite GLORYS12v1 separately if you also used the baseline. A catalogue
+  lookup alone does not establish use of the underlying data.
+- **Paper and derived grids.** The data paper is in preparation. When
+  available, use its published author list and citation for the methods.
+  Citation is voluntary. For released grids, cite the archive record for
+  the exact version analysed and report the variable, scenario, period,
+  grid and depth used. No permanent data identifier is confirmed here.
+
+### Credits and reuse
 
 The [MIT licence](../LICENSE) covers the project's own code and associated
 documentation, including the project's frozen oxygen scripts. Some headers

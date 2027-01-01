@@ -12,7 +12,10 @@
 #  Replace plan with simulate for a synthetic continuation trace on stdout.
 #  Use replay to reopen private synthetic checkpoints after each transition.
 #  Use graph for file selection and workflow for a persistent delivery rehearsal.
-#  Only replay and workflow write private temporary records.
+#  Use delivery for the reviewed source list in docs/phase5_delivery.md.
+#  The netcdf and derivatives commands each write a new private directory.
+#  Catalogue keeps a private, restartable copy of a complete selection.
+#  Replay and workflow write disposable simulation records.
 #  See docs/ocean_pipeline.md for cross-process examples.
 # ==============================================================================
 
@@ -35,6 +38,7 @@ from types import ModuleType, SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 try:
     from paper_selection import PERIODS, plan, require
+    import paper_delivery
     import paper_workflow
 finally:
     sys.path.pop(0)
@@ -140,7 +144,7 @@ def evidence(node_table, companion=ENVIRONMENTS):
                    node_summary=AUDIT, historical_candidates=eligible(checked(node_table, AUDIT)),
                    inventory=INVENTORY, catalogue=CATALOGUE, workers=WORKERS, observer=OBSERVER)
     return SimpleNamespace(products=products, binding=binding, runner=runner, observer=observer,
-                           node_table=node_table, companion=companion)
+                           node_table=node_table, companion=companion, exclusions=sorted(EXCLUDED))
 
 
 # ==============================================================================
@@ -295,7 +299,8 @@ def simulate(local, request):
 def workflow_scripts():
     """Detect drift on resume. These additional hashes do not certify a release."""
     files = ["ocean_pipeline.py", "paper_monitor.py", "lib/paper_selection.py",
-             "lib/paper_workflow.py", "tools/audit_climatology_source_coverage.py"]
+             "lib/paper_workflow.py", "lib/paper_delivery.py",
+             "lib/delivery/preview.sh", "tools/audit_climatology_source_coverage.py"]
     for name in ("organize_ocean_downscaling_products", "split_ocean_downscaling_products_by_depth",
                  "export_ocean_downscaling_products_to_geotiff", "export_ocean_downscaling_products_to_parquet",
                  "stage_ocean_downscaling_sample_products", "create_cog_sample_products"):
@@ -379,7 +384,73 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import paper_monitor
 
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="Use delivery, netcdf, derivatives or catalogue --help for offline delivery.")
+    if sys.argv[1:2] in (["derivatives"], ["catalogue"]):
+        catalogue = sys.argv[1] == "catalogue"
+        parser.prog += " " + sys.argv[1]
+        for key in ("node-table", "source-list", "netcdf-root", "destination"):
+            parser.add_argument("--" + key, type=Path, required=True)
+        parser.add_argument("--source-sha256", required=True)
+        parser.add_argument("--review-sha256", required=True)
+        if catalogue:
+            parser.add_argument("--select", action="append", metavar="ORIGINAL",
+                                help="Limit changed sources to these exact curated paths. Repeat as needed.")
+            parser.add_argument("--approve-retry", metavar="ATTEMPT",
+                                help="Acknowledge one closed, incomplete local source attempt")
+        args = vars(parser.parse_args(sys.argv[2:]))
+        try:
+            local = evidence(args.pop("node_table"))
+            if catalogue:
+                from lib.paper_catalogue import refresh
+            else:
+                from lib.paper_derivatives import export as refresh
+
+            print(json.dumps(refresh(local, **args), indent=2))
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError) as error:
+            parser.error(str(error))
+        return
+
+    if sys.argv[1:2] in (["delivery"], ["netcdf"]):
+        extract = sys.argv[1] == "netcdf"
+        parser.prog += " " + sys.argv[1]
+        parser.add_argument("--node-table", required=True, type=Path)
+        parser.add_argument("--source-root", required=True, type=Path)
+        parser.add_argument("--source-list", required=True, type=Path)
+        parser.add_argument("--source-sha256", required=True)
+        parser.add_argument("--layout", choices=("curated", "downscaled"), default="curated")
+        if extract:
+            parser.add_argument("--destination", type=Path, required=True,
+                                help="New review directory under a private parent")
+            parser.add_argument("--mask-root", type=Path, help="Directory of hash-named wet masks")
+        else:
+            parser.add_argument("--expect-rows", type=int, action="append", default=[])
+            preview = parser.add_mutually_exclusive_group()
+            preview.add_argument("--stage", type=Path, help="Inspect an isolated GeoTIFF input tree")
+            preview.add_argument("--cog", type=Path, help="Inspect an isolated staged viewer tree")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            local = evidence(args.node_table)
+            if extract:
+                from lib import paper_netcdf
+
+                report = paper_netcdf.organise(local, args.source_root, args.source_list,
+                                               args.source_sha256, args.destination,
+                                               args.layout, args.mask_root)
+                print(json.dumps(report, indent=2))
+                return
+            request = paper_delivery.build(local, args.source_root, args.source_list, args.source_sha256,
+                                           stage=args.stage, cog=args.cog, layout=args.layout)
+            require(all(n == request["depths_rows"] for n in args.expect_rows),
+                    "Expected row counts disagree with reviewed viewer paths")
+            if args.stage is not None or args.cog is not None:
+                request = {k: request[k] for k in ("scope", "generation", "source_list_sha256",
+                                                   "viewer_paths", "depths_rows", "combined_rows")}
+            print(json.dumps(request, indent=2))
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError) as error:
+            parser.error(str(error))
+        return
+
     parser.add_argument("action", choices=("plan", "simulate", "replay", "graph", "workflow"),
                         help="Use graph for file selection or workflow for a durable synthetic rehearsal")
     parser.add_argument("--verify-source-dir", type=Path, help="Graph only. Verify local CMIP6 file bytes")

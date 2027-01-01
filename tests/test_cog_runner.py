@@ -53,6 +53,9 @@ class CogRunner(unittest.TestCase):
             self.recorder(self.bin / name)
         (self.root / RUNNER).parent.mkdir(parents=True)
         shutil.copy(ROOT / RUNNER, self.root / RUNNER)
+        helper = Path("scripts/lib/delivery/preview.sh")
+        (self.root / helper).parent.mkdir(parents=True)
+        shutil.copy(ROOT / helper, self.root / helper)
         (self.root / WORKER).parent.mkdir(parents=True)
         self.recorder(self.root / WORKER)
 
@@ -103,14 +106,29 @@ esac
 #  2. Exercise the documented first command, explicit modes and invalid inputs
 # ==============================================================================
 
-    def test_default_and_explicit_subtree_plans(self):
+    def historical_preview(self):
+        # Retain mixed-catalogue expectations only for the reviewed Git snapshot.
+        # test_paper_delivery.py runs both current runners with the actual planner.
+        baseline = subprocess.run(
+            ["git", "--no-lazy-fetch", "show", f"beea468:{RUNNER}"], cwd=ROOT, capture_output=True,
+        )
+        if baseline.returncode:
+            self.skipTest("Historical preview requires the local beea468 object")
+        (self.root / RUNNER).write_bytes(baseline.stdout)
+
+    def test_unbound_preview_is_withheld(self):
+        self.preview("PAPER_NODE_TABLE", DRY_RUN="yes")
+
+    def test_historical_default_and_explicit_subtree_plans(self):
+        self.historical_preview()
         plan = self.preview()
         self.assertEqual(plan, self.preview(DRY_RUN="yes"))
         self.assertEqual([line for line in plan.splitlines() if line.startswith("Plan conversion")],
                          ["Plan conversion for " + prefix for prefix in self.prefixes])
         self.assertIn("after all conversions succeed", plan)
 
-    def test_other_modes_and_unsplit_selection(self):
+    def test_historical_other_modes_and_unsplit_selection(self):
+        self.historical_preview()
         for mode, phrase in [("single", "with conversion"), ("validate_only", "without conversion")]:
             plan = self.preview(DRY_RUN="yes", SUBMIT_MODE=mode, OVERWRITE="yes")
             self.assertIn(phrase, plan)
@@ -129,6 +147,7 @@ esac
 
     def test_missing_or_empty_inputs(self):
         self.preview("SOURCE_ROOT does not exist", SOURCE_ROOT=str(self.root / "absent"))
+        self.historical_preview()
         empty = self.root / "empty"
         empty.mkdir()
         self.preview("No layers/depths subtrees", SOURCE_ROOT=str(empty))

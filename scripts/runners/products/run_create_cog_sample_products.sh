@@ -7,7 +7,8 @@
 #
 #  Preview the staged tree without creating logs, running GDAL or submitting jobs.
 #  DRY_RUN=yes ./scripts/runners/products/run_create_cog_sample_products.sh
-#  Only DRY_RUN=no requests submission.
+#  See docs/phase5_delivery.md for required inputs. Only the historical
+#  workflow accepts DRY_RUN=no outside the private Phase 5 preview.
 # ==============================================================================
 
 set -euo pipefail
@@ -26,7 +27,7 @@ MEMORY="${MEMORY:-32G}"
 WALLTIME="${WALLTIME:-12:00:00}"
 EXCLUDE_NODES="${EXCLUDE_NODES:-${SBATCH_EXCLUDE:-}}"
 OVERWRITE="${OVERWRITE:-no}"
-DRY_RUN="${DRY_RUN:-yes}"
+DRY_RUN="${DRY_RUN-yes}"
 COMPRESS="${COMPRESS:-auto}"
 BLOCKSIZE="${BLOCKSIZE:-256}"
 OVERVIEW_RESAMPLING="${OVERVIEW_RESAMPLING:-NEAREST}"
@@ -36,12 +37,10 @@ SUBMIT_MODE="${SUBMIT_MODE:-subtrees}"
 SPLIT_FUTURE_SCENARIOS="${SPLIT_FUTURE_SCENARIOS:-yes}"
 SPLIT_ENSEMBLE_STATS="${SPLIT_ENSEMBLE_STATS:-yes}"
 WRITE_MANIFESTS="${WRITE_MANIFESTS:-yes}"
-EXPECT_LAYERS_ROWS="${EXPECT_LAYERS_ROWS:-7360}"
-EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-16648}"
-EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-24008}"
 CHL_MAX_DEPTH_M="${CHL_MAX_DEPTH_M:-541.089}"
 
-case "${DRY_RUN}" in yes|no) ;; *) echo "ERROR: DRY_RUN must be yes or no"; exit 1 ;; esac
+source "${SCRIPT_DIR}/../../lib/delivery/preview.sh"
+check_delivery_mode
 case "${OVERWRITE}" in yes|no) ;; *) echo "ERROR: OVERWRITE must be yes or no"; exit 1 ;; esac
 case "${VALIDATE}" in yes|no) ;; *) echo "ERROR: VALIDATE must be yes or no"; exit 1 ;; esac
 case "${WRITE_MANIFESTS}" in yes|no) ;; *) echo "ERROR: WRITE_MANIFESTS must be yes or no"; exit 1 ;; esac
@@ -94,11 +93,15 @@ collect_subtrees() {
   local root rel_path scenario_depth
   local -a first_pass expanded scenario_subtrees
 
+  local -a families=("${SOURCE_ROOT}/depths")
+  if [[ "${DRY_RUN}" == no ]]; then
+    families+=("${SOURCE_ROOT}/layers")
+  fi
   first_pass=()
   while IFS= read -r root; do
     first_pass+=("${root}")
   done < <(
-    find "${SOURCE_ROOT}/layers" "${SOURCE_ROOT}/depths" \
+    find "${families[@]}" \
       -mindepth 1 \
       -maxdepth 2 \
       -type d \
@@ -175,23 +178,6 @@ collect_subtrees() {
 # ==============================================================================
 
 if [[ "${DRY_RUN}" == "yes" ]]; then
-  echo "Preview only. No jobs will be submitted."
-else
-  echo "Submitting Shiny-viewer COG sample product workflow:"
-fi
-echo "SOURCE ROOT       : ${SOURCE_ROOT}"
-echo "COG ROOT          : ${COG_ROOT}"
-echo "SUBMIT MODE       : ${SUBMIT_MODE}"
-echo "DRY RUN           : ${DRY_RUN}"
-echo "OVERWRITE         : ${OVERWRITE}"
-echo "COMPRESS          : ${COMPRESS}"
-echo "CPUS PER TASK     : ${CPUS_PER_TASK}"
-echo "VALIDATE          : ${VALIDATE}"
-echo "RIO VALIDATE      : ${VALIDATE_RIO}"
-echo "EXPECTED ROWS     : layers=${EXPECT_LAYERS_ROWS} depths=${EXPECT_DEPTHS_ROWS} combined=${EXPECT_COMBINED_ROWS}"
-echo "EXCLUDE NODES     : ${EXCLUDE_NODES:-<none>}"
-
-if [[ "${DRY_RUN}" == "yes" ]]; then
   case "${VALIDATE_RIO}" in
     auto|yes|no) ;;
     *) echo "ERROR: VALIDATE_RIO must be auto, yes, or no" >&2; exit 1 ;;
@@ -204,14 +190,26 @@ if [[ "${DRY_RUN}" == "yes" ]]; then
       esac
     done
   fi
-  if [[ "${WRITE_MANIFESTS}" == "yes" || "${VALIDATE}" == "yes" ]]; then
-    for count in "${EXPECT_LAYERS_ROWS}" "${EXPECT_DEPTHS_ROWS}" "${EXPECT_COMBINED_ROWS}"; do
-      if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
-        echo "ERROR: Expected manifest row counts must be non-negative integers" >&2
-        exit 1
-      fi
-    done
-  fi
+  echo "COG mode: ${SUBMIT_MODE}"
+  preview_delivery cog "${SOURCE_ROOT}"
+else
+
+  # Keep historical mixed-tree settings isolated from the depth-only preview.
+  EXPECT_LAYERS_ROWS="${EXPECT_LAYERS_ROWS:-7360}"
+  EXPECT_DEPTHS_ROWS="${EXPECT_DEPTHS_ROWS:-16648}"
+  EXPECT_COMBINED_ROWS="${EXPECT_COMBINED_ROWS:-24008}"
+  echo "Submitting Shiny-viewer COG sample product workflow:"
+  echo "SOURCE ROOT       : ${SOURCE_ROOT}"
+  echo "COG ROOT          : ${COG_ROOT}"
+  echo "SUBMIT MODE       : ${SUBMIT_MODE}"
+  echo "DRY RUN           : ${DRY_RUN}"
+  echo "OVERWRITE         : ${OVERWRITE}"
+  echo "COMPRESS          : ${COMPRESS}"
+  echo "CPUS PER TASK     : ${CPUS_PER_TASK}"
+  echo "VALIDATE          : ${VALIDATE}"
+  echo "RIO VALIDATE      : ${VALIDATE_RIO}"
+  echo "EXPECTED ROWS     : layers=${EXPECT_LAYERS_ROWS} depths=${EXPECT_DEPTHS_ROWS} combined=${EXPECT_COMBINED_ROWS}"
+  echo "EXCLUDE NODES     : ${EXCLUDE_NODES:-<none>}"
 fi
 
 if [[ "${SUBMIT_MODE}" == "subtrees" ]]; then

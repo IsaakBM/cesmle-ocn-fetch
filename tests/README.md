@@ -28,16 +28,36 @@ invokes a temporary worker copy. The delivery selector fixture reads each
 worker's own defaults, including historical depth bins. It tests explicit
 `VARS=o2` on member and ensemble paths without invoking the splitter.
 
-## Preview the COG runner
+## Preview staging and COGs
 
-From the project root, with `SOURCE_ROOT` pointing to an existing staged tree,
-use `DRY_RUN=yes ./scripts/runners/products/run_create_cog_sample_products.sh`.
-The default on this checkout is a read-only plan. It lists selected subtrees
-or describes the requested `single` or `validate_only` job. It does not check
-raster contents, run the worker, create logs or contact Slurm. Only
-`DRY_RUN=no` requests submission. The historical guide pairs a preview with
-a submission, so avoid running that whole block as a preview. Other revisions
-can still submit on a dry run.
+Follow the [Phase 5 input contract](../docs/phase5_delivery.md#preview-the-viewer-subset)
+for the two read-only commands. Both require a reviewed list, original
+tree, list fingerprint and saved node table. A staged tree alone is
+insufficient. The historical submission examples can still submit jobs.
 
-Run `python3 -IB tests/test_cog_runner.py -v` for isolated checks with a
-temporary catalogue, a stand-in worker and recording scheduler commands.
+Run `python3 -IB tests/test_paper_delivery.py -v` with `PAPER_NODE_TABLE`
+set to exercise both current previews. The [COG regression suite](test_cog_runner.py)
+retains mixed-tree preview examples against the local `beea468` Git object
+and checks the explicit historical submission path with recording commands.
+
+## Check private NetCDF outputs
+
+With the local node table and a Python environment containing NumPy and
+netCDF4, run `python3 -IB tests/test_paper_netcdf.py -v`. These
+[fixtures](test_paper_netcdf.py) exercise the private writer and read the
+stored values back. A skipped module does not verify NetCDF extraction.
+
+## Check derivative files
+
+With `PAPER_NODE_TABLE` exported and the [format dependencies](../docs/phase5_delivery.md#3-generate-and-check-derivatives-from-the-same-selection)
+available, run `python3 -IB tests/test_paper_derivatives.py -v`. The
+[tests](test_paper_derivatives.py) create and reopen disposable GeoTIFF,
+Parquet and COG files. They cover missing cells, valid zeros, contributor
+counts, wet masks, viewer eligibility, large batches and corruption.
+
+## Check private catalogue recovery
+
+With the same dependencies, run `python3 -IB tests/test_paper_catalogue.py -v`.
+The [catalogue tests](test_paper_catalogue.py) interrupt disposable writers,
+check competing processes, reconcile both sides of the private switch and
+reject stale inputs, changed masks, manifest drift and missing history.

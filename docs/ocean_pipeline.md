@@ -6,7 +6,18 @@ one variable, model/member, scenario, window, resolution and ordered list
 of periods. Use `graph` to select inputs and `workflow` to rehearse the
 dependencies through a review manifest. The original `plan`, `simulate` and
 `replay` commands still cover individual member arrays.
-Only `replay` and `workflow` write disposable synthetic records.
+Use [delivery](phase5_delivery.md#plan-a-private-selection) to reconcile a
+reviewed source list and preview viewer eligibility. The separate
+[netcdf step](phase5_delivery.md#2-organise-originals-once-and-select-native-depths)
+creates a fresh private directory of checked originals and slices.
+[Derivatives](phase5_delivery.md#3-generate-and-check-derivatives-from-the-same-selection)
+reads those slices and writes a second private tree for review.
+[Catalogue](phase5_delivery.md#4-recover-selectively-and-switch-only-a-complete-private-catalogue)
+runs those same writers with private per-source checkpoints and a local
+release pointer. Both use GDAL for rasters and prefer PyArrow for tables.
+The [format requirements](phase5_delivery.md#3-generate-and-check-derivatives-from-the-same-selection)
+cover the local GDAL fallback.
+Only `replay` and `workflow` write disposable simulation records.
 None submits work, starts Pixi or opens a scientific recovery directory.
 
 ## Reproduce the local example

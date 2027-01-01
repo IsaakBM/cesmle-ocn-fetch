@@ -1,10 +1,17 @@
 # Reading the ocean data paper repository
 
+**Two active deliverables** are [scientific validation](pipeline_validation_and_release.md)
+and [Phase 5 delivery consolidation](phase5_delivery.md). Delivery planning
+and offline checks can proceed alongside validation. Each scientific source
+still needs acceptance before it can enter a release.
+
 | Question | Read first |
 | --- | --- |
 | Which variables and sources contribute? | [Selection records](../data/manifests/README.md) and [script map](../scripts/README.md) |
 | How are the fields calculated? | [Original methods and runbook](pipeline_reference.md) and [single-model example](cnrm_esm2_1_full_pipeline_runbook.Rmd) |
 | What can I check locally? | [Offline plans and interrupted simulations](ocean_pipeline.md) |
+| Does the optimized salinity fill preserve the original result? | [Matched coastal benchmark](salinity_benchmark.md) |
+| How will one accepted field reach the catalogue and viewer? | [Phase 5 scope, pilot comparison and migration order](phase5_delivery.md) |
 | What needs validation? | [Release procedure](pipeline_validation_and_release.md), [lifecycle audit](code_lifecycle_audit_2026-09-12.md) and [naming audit](pipeline_naming_role_audit_2026-09-15.md) |
 
 ## Decisions by checkout
@@ -33,9 +40,9 @@ in each linked worktree independently of the commits.
 - The pilot uses direct input reads and same-device staging. Check equal-size
   in-place edits with full hashes. Test a failure between two final renames
   before claiming pairwise rollback. Keep physical worker fingerprints frozen.
-- The main COG runner previews without submission. The pilot revision still
-  submits on a dry run. Reconcile that difference and the reviewed depth-only
-  counts before adopting any pilot recipe.
+- Both viewer previews now require the reviewed source list and derive
+  depth-only counts from it. See the
+  [Phase 5 decisions](phase5_delivery.md#what-to-carry-forward) before using a pilot recipe.
 
 ## Migration boundaries and reversal
 
